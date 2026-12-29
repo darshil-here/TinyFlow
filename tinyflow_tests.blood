@@ -1,0 +1,203 @@
+namespace tinyflow
+
+priv fn all_states() -> Vec<State> {
+    [
+        .Ready,
+        .Starting,
+        .Recording,
+        .Transcribing,
+        .MicrophoneError,
+        .Empty,
+        .RecognitionError,
+        .Done,
+        .HotkeyError,
+    ]
+}
+
+priv fn is_idle(s: State) -> bool {
+    match s {
+        .Ready | .MicrophoneError | .Empty | .RecognitionError | .Done | .HotkeyError => true,
+        .Starting | .Recording | .Transcribing => false,
+    }
+}
+
+priv fn event_code(e: Event) -> u32 {
+    match e {
+        .Toggle => 1,
+        .CaptureStarted => 2,
+        .CaptureFailed => 3,
+        .TranscriptReady => 4,
+        .NoSpeech => 5,
+        .TranscriptionFailed => 6,
+        .EnablePaste => 7,
+        .CaptureEnded => 8,
+        .HotkeyFailed => 9,
+    }
+}
+
+priv fn all_events() -> Vec<Event> {
+    [
+        .Toggle,
+        .CaptureStarted,
+        .CaptureFailed,
+        .TranscriptReady,
+        .NoSpeech,
+        .TranscriptionFailed,
+        .EnablePaste,
+        .CaptureEnded,
+        .HotkeyFailed,
+    ]
+}
+
+test "happy path dictation lifecycle" {
+    let s1 = transition(.Ready, .Toggle)
+    assert s1.next == .Starting
+    assert s1.actions == Actions.two(.ShowStatus(.Starting), .StartCapture)
+
+    let s2 = transition(s1.next, .CaptureStarted)
+    assert s2.next == .Recording
+    assert s2.actions == Actions.one(.ShowStatus(.Recording))
+
+    let s3 = transition(s2.next, .Toggle)
+    assert s3.next == .Transcribing
+    assert s3.actions == Actions.two(.ShowStatus(.Transcribing), .FinishCapture)
+
+    let s4 = transition(s3.next, .TranscriptReady)
+    assert s4.next == .Done
+    assert s4.actions == Actions.two(.DeliverTranscript, .ShowStatus(.Done))
+
+    // Starting a new dictation from Done resets into Starting cleanly.
+    let s5 = transition(s4.next, .Toggle)
+    assert s5.next == .Starting
+    assert s5.actions == Actions.two(.ShowStatus(.Starting), .StartCapture)
+}
+
+test "capture auto stop calls finish capture" {
+    let s = transition(.Recording, .CaptureEnded)
+    assert s.next == .Transcribing
+    assert s.actions == Actions.two(.ShowStatus(.Transcribing), .FinishCapture)
+}
+
+test "error and empty outcomes and recovery via toggle" {
+    let mic_start = transition(.Starting, .CaptureFailed)
+    assert mic_start.next == .MicrophoneError
+    assert mic_start.actions == Actions.one(.ShowStatus(.MicrophoneError))
+
+    let mic_mid = transition(.Recording, .CaptureFailed)
+    assert mic_mid.next == .MicrophoneError
+    assert mic_mid.actions == Actions.one(.ShowStatus(.MicrophoneError))
+
+    let empty = transition(.Transcribing, .NoSpeech)
+    assert empty.next == .Empty
+    assert empty.actions == Actions.one(.ShowStatus(.Empty))
+
+    let rec_err = transition(.Transcribing, .TranscriptionFailed)
+    assert rec_err.next == .RecognitionError
+    assert rec_err.actions == Actions.one(.ShowStatus(.RecognitionError))
+
+    let hotkey_err = transition(.Ready, .HotkeyFailed)
+    assert hotkey_err.next == .HotkeyError
+    assert hotkey_err.actions == Actions.one(.ShowStatus(.HotkeyError))
+
+    for state in all_states() {
+        if is_idle(state) {
+            let restart = transition(state, .Toggle)
+            assert restart.next == .Starting
+            assert restart.actions == Actions.two(.ShowStatus(.Starting), .StartCapture)
+        }
+    }
+}
+
+test "out-of-order events are ignored without side effects" {
+    // Double toggle during startup or transcription does nothing.
+    assert transition(.Starting, .Toggle) == Transition { next: .Starting, actions: Actions.none() }
+    assert transition(.Transcribing, .Toggle) == Transition { next: .Transcribing, actions: Actions.none() }
+
+    // Capture events outside their valid phases are ignored.
+    for state in all_states() {
+        if state != .Starting {
+            let r = transition(state, .CaptureStarted)
+            assert r.next == state
+            assert r.actions == Actions.none()
+        }
+        if state != .Starting && state != .Recording {
+            let r = transition(state, .CaptureFailed)
+            assert r.next == state
+            assert r.actions == Actions.none()
+        }
+        if state != .Recording {
+            let r = transition(state, .CaptureEnded)
+            assert r.next == state
+            assert r.actions == Actions.none()
+        }
+        if state != .Transcribing {
+            for ev in [Event.TranscriptReady, .NoSpeech, .TranscriptionFailed] {
+                let r = transition(state, ev)
+                assert r.next == state
+                assert r.actions == Actions.none()
+            }
+        }
+        if !is_idle(state) {
+            let r = transition(state, .HotkeyFailed)
+            assert r.next == state
+            assert r.actions == Actions.none()
+        }
+    }
+}
+
+test "enable paste prompts accessibility without changing state" {
+    for state in all_states() {
+        let r = transition(state, .EnablePaste)
+        assert r.next == state
+        assert r.actions == Actions.one(.PromptAccessibility)
+    }
+}
+
+test "raw abi code round trips and invalid inputs fail safe" {
+    for state in all_states() {
+        assert State.from_u32(state.to_u32()) == .Some(state)
+    }
+    for ev in all_events() {
+        assert Event.from_u32(event_code(ev)) == .Some(ev)
+    }
+
+    assert transition_raw(0, 0) == Transition { next: .Ready, actions: Actions.none() }
+    assert transition_raw(2, 99) == Transition { next: .Recording, actions: Actions.none() }
+    assert transition_raw(99, 1) == Transition { next: .Ready, actions: Actions.none() }
+    assert transition_raw(99, 7) == Transition { next: .Ready, actions: Actions.none() }
+    assert transition_raw(99, 99) == Transition { next: .Ready, actions: Actions.none() }
+
+    // Determinism check across full state x event matrix.
+    for state in all_states() {
+        for ev in all_events() {
+            let a = transition_raw(state.to_u32(), event_code(ev))
+            let b = transition(state, ev)
+            assert a == b
+        }
+    }
+}
+
+test "status and event numeric contract matches host bridge" {
+    assert State.Ready.to_u32() == 0
+    assert State.Starting.to_u32() == 1
+    assert State.Recording.to_u32() == 2
+    assert State.Transcribing.to_u32() == 3
+    assert State.MicrophoneError.to_u32() == 4
+    assert State.Empty.to_u32() == 5
+    assert State.RecognitionError.to_u32() == 6
+    assert State.Done.to_u32() == 7
+    assert State.HotkeyError.to_u32() == 8
+    assert State.from_u32(9) == .None
+
+    assert event_code(.Toggle) == 1
+    assert event_code(.CaptureStarted) == 2
+    assert event_code(.CaptureFailed) == 3
+    assert event_code(.TranscriptReady) == 4
+    assert event_code(.NoSpeech) == 5
+    assert event_code(.TranscriptionFailed) == 6
+    assert event_code(.EnablePaste) == 7
+    assert event_code(.CaptureEnded) == 8
+    assert event_code(.HotkeyFailed) == 9
+    assert Event.from_u32(0) == .None
+    assert Event.from_u32(10) == .None
+}

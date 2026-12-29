@@ -1,0 +1,207 @@
+namespace tinyflow
+
+/// Native macOS/Rust host ports supplied by the linking binary.
+extern service Native {
+    fn run() = "tf_run"
+    fn start_capture() = "tf_start_capture"
+    fn finish_capture() = "tf_finish_capture"
+    fn deliver_transcript() = "tf_deliver_transcript"
+    fn show_status(status: u32) = "tf_show_status"
+    fn prompt_accessibility() = "tf_prompt_accessibility"
+}
+
+/// Finite-state dictation lifecycle. Codes match native `TinyFlowStatus` (0..=8).
+@derive(Copy, Eq)
+pub enum State {
+    Ready,
+    Starting,
+    Recording,
+    Transcribing,
+    MicrophoneError,
+    Empty,
+    RecognitionError,
+    Done,
+    HotkeyError,
+}
+
+pub fn State.to_u32(s: State) -> u32 {
+    match s {
+        .Ready => 0,
+        .Starting => 1,
+        .Recording => 2,
+        .Transcribing => 3,
+        .MicrophoneError => 4,
+        .Empty => 5,
+        .RecognitionError => 6,
+        .Done => 7,
+        .HotkeyError => 8,
+    }
+}
+
+pub fn State.from_u32(raw: u32) -> Option<State> {
+    match raw {
+        0 => .Some(.Ready),
+        1 => .Some(.Starting),
+        2 => .Some(.Recording),
+        3 => .Some(.Transcribing),
+        4 => .Some(.MicrophoneError),
+        5 => .Some(.Empty),
+        6 => .Some(.RecognitionError),
+        7 => .Some(.Done),
+        8 => .Some(.HotkeyError),
+        _ => .None,
+    }
+}
+
+/// Input events sent from the native bridge into `tf_dispatch` (1..=9).
+@derive(Copy, Eq)
+pub enum Event {
+    Toggle,
+    CaptureStarted,
+    CaptureFailed,
+    TranscriptReady,
+    NoSpeech,
+    TranscriptionFailed,
+    EnablePaste,
+    CaptureEnded,
+    HotkeyFailed,
+}
+
+pub fn Event.from_u32(raw: u32) -> Option<Event> {
+    match raw {
+        1 => .Some(.Toggle),
+        2 => .Some(.CaptureStarted),
+        3 => .Some(.CaptureFailed),
+        4 => .Some(.TranscriptReady),
+        5 => .Some(.NoSpeech),
+        6 => .Some(.TranscriptionFailed),
+        7 => .Some(.EnablePaste),
+        8 => .Some(.CaptureEnded),
+        9 => .Some(.HotkeyFailed),
+        _ => .None,
+    }
+}
+
+/// Single side effect emitted by a transition.
+@derive(Copy, Eq)
+pub enum Action {
+    None,
+    ShowStatus(State),
+    StartCapture,
+    FinishCapture,
+    DeliverTranscript,
+    PromptAccessibility,
+}
+
+/// Ordered pair of side effects emitted by one deterministic transition.
+@derive(Copy, Eq)
+pub struct Actions {
+    pub first: Action,
+    pub second: Action,
+}
+
+pub fn Actions.none() -> Actions {
+    Actions { first: .None, second: .None }
+}
+
+pub fn Actions.one(first: Action) -> Actions {
+    Actions { first, second: .None }
+}
+
+pub fn Actions.two(first: Action, second: Action) -> Actions {
+    Actions { first, second }
+}
+
+/// Result of stepping the dictation state machine once.
+@derive(Copy, Eq)
+pub struct Transition {
+    pub next: State,
+    pub actions: Actions,
+}
+
+priv fn unchanged(state: State) -> Transition {
+    Transition { next: state, actions: Actions.none() }
+}
+
+priv fn move_to(next: State) -> Transition {
+    Transition { next, actions: Actions.one(.ShowStatus(next)) }
+}
+
+/// Deterministic lifecycle transition with ordered FFI actions.
+pub fn transition(state: State, event: Event) -> Transition {
+    match (state, event) {
+        (_, .EnablePaste) => Transition {
+            next: state,
+            actions: Actions.one(.PromptAccessibility),
+        },
+        (.Ready | .MicrophoneError | .Empty | .RecognitionError | .Done | .HotkeyError, .Toggle) => Transition {
+            next: .Starting,
+            actions: Actions.two(.ShowStatus(.Starting), .StartCapture),
+        },
+        (.Starting, .CaptureStarted) => move_to(.Recording),
+        (.Starting | .Recording, .CaptureFailed) => move_to(.MicrophoneError),
+        (.Recording, .Toggle | .CaptureEnded) => Transition {
+            next: .Transcribing,
+            actions: Actions.two(.ShowStatus(.Transcribing), .FinishCapture),
+        },
+        (.Transcribing, .TranscriptReady) => Transition {
+            next: .Done,
+            actions: Actions.two(.DeliverTranscript, .ShowStatus(.Done)),
+        },
+        (.Transcribing, .NoSpeech) => move_to(.Empty),
+        (.Transcribing, .TranscriptionFailed) => move_to(.RecognitionError),
+        (.Ready | .MicrophoneError | .Empty | .RecognitionError | .Done | .HotkeyError, .HotkeyFailed) => move_to(.HotkeyError),
+        _ => unchanged(state),
+    }
+}
+
+/// Decodes raw C ABI integers and computes the transition.
+/// Invalid states normalize to `Ready` with no side effects.
+/// Invalid events keep the normalized state with no side effects.
+pub fn transition_raw(raw_state: u32, raw_event: u32) -> Transition {
+    let .Some(state) = State.from_u32(raw_state) else {
+        return unchanged(.Ready)
+    }
+    let .Some(event) = Event.from_u32(raw_event) else {
+        return unchanged(state)
+    }
+    transition(state, event)
+}
+
+priv fn run_action(action: Action) needs { Native } {
+    match action {
+        .None => {},
+        .ShowStatus(status) => Native.show_status(status.to_u32()),
+        .StartCapture => Native.start_capture(),
+        .FinishCapture => Native.finish_capture(),
+        .DeliverTranscript => Native.deliver_transcript(),
+        .PromptAccessibility => Native.prompt_accessibility(),
+    }
+}
+
+priv fn apply_actions(actions: Actions) needs { Native } {
+    run_action(actions.first)
+    run_action(actions.second)
+}
+
+/// C ABI entry point invoked by the native host to launch the menu-bar app.
+@export("tf_main")
+pub fn tf_main() needs { Native } {
+    Native.run()
+}
+
+/// C ABI state-machine dispatcher.
+/// Returns the next state code (0..=8) after performing ordered native actions.
+@export("tf_dispatch")
+pub fn tf_dispatch(state: u32, event: u32) -> u32 needs { Native } {
+    let step = transition_raw(state, event)
+    apply_actions(step.actions)
+    step.next.to_u32()
+}
+
+/// Blood entry point calling native `tf_run`.
+pub fn main() {
+    provide { Native } {
+        Native.run()
+    }
+}

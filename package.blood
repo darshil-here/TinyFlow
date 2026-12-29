@@ -1,0 +1,17 @@
+Package {
+    name: "tinyflow"
+    toolchain: "0.0.26"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "tf_run",
+            "tf_start_capture",
+            "tf_finish_capture",
+            "tf_deliver_transcript",
+            "tf_show_status",
+            "tf_prompt_accessibility",
+            "tf_main",
+            "tf_dispatch",
+        ]
+    }
+}

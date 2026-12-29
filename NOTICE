@@ -1,0 +1,33 @@
+TinyFlow Third-Party Notices
+
+TinyFlow's original code and documentation are MIT licensed. See LICENSE.
+
+TinyASR inference library and English model
+  License: Apache License 2.0. See licenses/TinyASR.txt.
+  Inference code: https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+  Model distribution: https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+  The app ships the English, Russian, and Ukrainian weights from en-ru-uk.tzf.gz
+  as uncompressed en.bin and selects English for dictation.
+
+  TinyASR credits ESPnet's YODAS v3 as its primary training corpus and cites
+  CC BY 3.0. The dataset card lists CC BY 4.0 in its metadata and describes
+  the original audio as CC BY 3.0. See the card for per-source attribution.
+  https://huggingface.co/datasets/espnet/yodas3
+
+Silero VAD
+  Copyright (c) 2020-present Silero Team
+  License: MIT. See licenses/Silero-VAD.txt.
+  The app ships silero_vad.onnx from the pinned TinyASR model distribution.
+  https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE
+
+Blood runtime
+  Copyright (c) 2026 Anomaly
+  License: MIT. See licenses/Blood.txt.
+  https://github.com/anomalyco/blood/tree/v0.0.26
+
+Rust standard library and runtime support
+  Copyright (c) The Rust Project Contributors
+  License: MIT OR Apache-2.0, with upstream notices for bundled components.
+  See licenses/Rust-MIT.txt, licenses/TinyASR.txt, licenses/LLVM-exception.txt,
+  licenses/Unicode-3.0.txt, and the Rust COPYRIGHT-library.html in the app bundle.
+  https://github.com/rust-lang/rust/tree/1.101.0
