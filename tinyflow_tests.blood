@@ -32,6 +32,9 @@ priv fn event_code(e: Event) -> u32 {
         .EnablePaste => 7,
         .CaptureEnded => 8,
         .HotkeyFailed => 9,
+        .HoldStart => 10,
+        .HoldEnd => 11,
+        .Cancel => 12,
     }
 }
 
@@ -46,6 +49,9 @@ priv fn all_events() -> Vec<Event> {
         .EnablePaste,
         .CaptureEnded,
         .HotkeyFailed,
+        .HoldStart,
+        .HoldEnd,
+        .Cancel,
     ]
 }
 
@@ -198,6 +204,63 @@ test "status and event numeric contract matches host bridge" {
     assert event_code(.EnablePaste) == 7
     assert event_code(.CaptureEnded) == 8
     assert event_code(.HotkeyFailed) == 9
+    assert event_code(.HoldStart) == 10
+    assert event_code(.HoldEnd) == 11
+    assert event_code(.Cancel) == 12
     assert Event.from_u32(0) == .None
-    assert Event.from_u32(10) == .None
+    assert Event.from_u32(13) == .None
+}
+
+test "fn hold lifecycle happy path and recovery" {
+    for state in all_states() {
+        if is_idle(state) {
+            let s1 = transition(state, .HoldStart)
+            assert s1.next == .Starting
+            assert s1.actions == Actions.two(.ShowStatus(.Starting), .StartCapture)
+        } else {
+            let s1 = transition(state, .HoldStart)
+            assert s1.next == state
+            assert s1.actions == Actions.none()
+        }
+    }
+
+    let s1 = transition(.Ready, .HoldStart)
+    let s2 = transition(s1.next, .CaptureStarted)
+    assert s2.next == .Recording
+    assert s2.actions == Actions.one(.ShowStatus(.Recording))
+
+    let s3 = transition(s2.next, .HoldEnd)
+    assert s3.next == .Transcribing
+    assert s3.actions == Actions.two(.ShowStatus(.Transcribing), .FinishCapture)
+
+    let s4 = transition(s3.next, .TranscriptReady)
+    assert s4.next == .Done
+    assert s4.actions == Actions.two(.DeliverTranscript, .ShowStatus(.Done))
+}
+
+test "early release and cancel abort starting or recording without transcribing" {
+    let early = transition(.Starting, .HoldEnd)
+    assert early.next == .Ready
+    assert early.actions == Actions.two(.CancelCapture, .ShowStatus(.Ready))
+
+    let cancel_start = transition(.Starting, .Cancel)
+    assert cancel_start.next == .Ready
+    assert cancel_start.actions == Actions.two(.CancelCapture, .ShowStatus(.Ready))
+
+    let cancel_rec = transition(.Recording, .Cancel)
+    assert cancel_rec.next == .Ready
+    assert cancel_rec.actions == Actions.two(.CancelCapture, .ShowStatus(.Ready))
+
+    // Cancel and HoldEnd are ignored in idle and transcribing states.
+    for state in all_states() {
+        if state != .Starting && state != .Recording {
+            let r_cancel = transition(state, .Cancel)
+            assert r_cancel.next == state
+            assert r_cancel.actions == Actions.none()
+
+            let r_end = transition(state, .HoldEnd)
+            assert r_end.next == state
+            assert r_end.actions == Actions.none()
+        }
+    }
 }

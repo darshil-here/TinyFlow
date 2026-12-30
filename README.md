@@ -1,29 +1,198 @@
+<img src="resources/TinyFlow_Icon.png" width="112" alt="TinyFlow">
+
 # TinyFlow
 
-TinyFlow is a tiny macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). The English model ships in the app. Audio and transcription stay on your Mac.
+A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). Hold **Fn (Globe)** or press **Control + Shift + Space (`⌃⇧Space`)** to dictate — speech is transcribed locally on your Mac with bundled models, and audio, transcripts, vocabulary, and optional app context never leave your device.
+
+Maintained by [@darshil-here](https://github.com/darshil-here).
 
 ## Install
 
-1. Download the macOS arm64 ZIP from [Releases](https://github.com/darshil-here/TinyFlow/releases/latest). TinyFlow requires Apple Silicon and macOS 15 or later.
-2. Unzip it, move `TinyFlow.app` to Applications, and open it.
-3. If macOS blocks the first launch, use **System Settings → Privacy & Security → Open Anyway** after trying to open the app. The release is ad hoc signed and lacks Apple notarization. [Apple’s instructions](https://support.apple.com/en-us/102445)
+Requires an **Apple Silicon Mac (`arm64`) running macOS 15 or later**.
 
-## Dictate
+1. Download the latest `TinyFlow-<version>-macos-arm64.dmg` (or `.zip`) and `SHA256SUMS-<version>.txt` from [Releases](https://github.com/darshil-here/TinyFlow/releases/latest).
+2. *(Optional)* Verify the download checksum:
+   ```sh
+   shasum -a 256 -c SHA256SUMS-<version>.txt
+   ```
+3. Drag **TinyFlow.app** into **Applications** (or unzip the archive and move it there), then open it. TinyFlow runs in the menu bar with no Dock icon.
 
-Press **Control + Shift + Space** to start and again to stop. You can also start and stop from the microphone icon in the menu bar. Grant microphone access on the first attempt. Recordings stop automatically after two minutes.
+### First launch: allow the app
 
-TinyFlow copies the transcript to the clipboard. To paste it automatically, enable auto-paste from the menu and grant Accessibility access. TinyFlow pastes only if the app you started dictating in is still active when the transcript is ready.
+Prebuilt releases are **ad-hoc signed** and not notarized with Apple. If macOS blocks the first launch:
+
+1. Dismiss the warning after trying to open TinyFlow.
+2. Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to TinyFlow. ([Apple’s instructions](https://support.apple.com/en-us/102445))
+
+### First-run setup
+
+On first launch, **TinyFlow Setup** walks through five steps:
+
+1. **Connect your microphone** (required for dictation).
+2. **Set up Hold Fn** (optional Input Monitoring permission).
+3. **Set up Auto-Paste** (optional Accessibility permission).
+4. **Try dictation** in an isolated local practice field.
+5. **Start using TinyFlow**.
+
+You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → Practice**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
+
+## Use it
+
+- **Hold `Fn` (Globe) alone**, speak, and release to transcribe. Pressing another key or modifier while holding `Fn` cancels the capture and leaves `Fn` as a normal modifier.
+- **Fallback shortcut — `Control + Shift + Space` (`⌃⇧Space`)**: toggle start/stop from anywhere. Uses a Carbon global hotkey and does **not** require Input Monitoring.
+- **Menu bar icon**: click to access **Start / Stop Dictation**, **Copy Last Transcript**, **Personal Vocabulary…**, **Settings…** (`⌘,`), and **Quit TinyFlow** (`⌘Q`).
+
+Recordings stop automatically after **2 minutes**.
+
+## Permissions
+
+TinyFlow keeps each permission separate so you only grant what you use:
+
+| Permission | Needed for | If not granted |
+| --- | --- | --- |
+| **Microphone** | Capturing your voice locally for transcription | Dictation cannot start |
+| **Input Monitoring** | Listening for standalone **Hold Fn** globally (listen-only event tap) | Use `⌃⇧Space` or the menu bar instead |
+| **Accessibility** | Auto-pasting via simulated `⌘V` and verifying the focused text field | Transcript stays on your clipboard for manual `⌘V` |
+
+Both **Hold Fn to dictate** and **Auto-paste** default to **on** in Settings independently of macOS grant state. Turning either switch **off** is saved and respected even when the permission is granted.
+
+## Languages & local models
+
+TinyFlow ships with the `en-ru-uk` TinyASR pack (`en.bin`) and `silero_vad.onnx` inside the app bundle, so **English**, **Russian**, and **Ukrainian** work immediately offline.
+
+From **Settings** or **Setup**, you can download **36 additional verified packs** (**37 total**, covering **94 language and script entries**, ~28.7–37.9 MiB compressed each) from the pinned [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) revision. Downloads are verified by exact byte count and SHA-256 checksum and stored locally in `~/Library/Application Support/TinyFlow/Models/`.
+
+<details>
+<summary>All 37 supported TinyASR packs (94 language & script entries)</summary>
+
+- `en-ru-uk` *(bundled)*: English, Russian, Ukrainian
+- `am` (35.0 MiB): Amharic
+- `ar` (29.8 MiB): Arabic (Standard), Egyptian, Levantine, Gulf, Iraqi, Moroccan, Algerian, Tunisian, Libyan, Sudanese, Yemeni, Mauritanian
+- `be` (35.1 MiB): Belarusian
+- `bg-sr-hr-bs-sl-mk` (35.1 MiB): Bulgarian, Serbian (Cyrillic), Serbian (Latin), Croatian, Bosnian, Slovenian, Macedonian
+- `bn` (34.2 MiB): Bengali
+- `el` (34.2 MiB): Greek
+- `en-es-it-pt` (30.7 MiB): Spanish, Italian, Portuguese
+- `en-km` (28.7 MiB): Khmer
+- `fa` (34.2 MiB): Persian
+- `fr-de` (30.8 MiB): French, German
+- `gu-bn-pa-si-or-as` (36.5 MiB): Gujarati, Punjabi, Sinhala, Odia, Assamese
+- `he` (36.0 MiB): Hebrew
+- `hi-mr-ur` (30.4 MiB): Hindi, Hindi (Devanagari), Marathi, Marathi (Devanagari), Urdu
+- `hu-fi-et` (36.0 MiB): Hungarian, Finnish, Estonian
+- `id-ms` (29.9 MiB): Indonesian, Malay
+- `ja` (37.0 MiB): Japanese (Kanji and Kana), Hiragana, Katakana
+- `ka-hy` (35.1 MiB): Georgian, Armenian
+- `kk-ky` (36.0 MiB): Kazakh, Kyrgyz
+- `ko` (36.0 MiB): Korean
+- `ku` (35.1 MiB): Kurdish (Kurmanji), Kurdish (Sorani)
+- `lt-lv` (35.1 MiB): Lithuanian, Latvian
+- `mn` (35.0 MiB): Mongolian
+- `my` (34.2 MiB): Burmese
+- `nl-sv-no-da-is-af` (36.5 MiB): Dutch, Swedish, Norwegian (Bokmål), Norwegian (Nynorsk), Danish, Icelandic, Afrikaans
+- `pl-cs-sk` (30.3 MiB): Polish, Czech, Slovak
+- `ro-sq` (35.1 MiB): Romanian, Albanian
+- `ta-te-kn-ml` (37.0 MiB): Tamil, Telugu, Kannada, Malayalam
+- `tg` (35.0 MiB): Tajik
+- `th-lo` (35.1 MiB): Thai, Lao
+- `tk` (35.1 MiB): Turkmen
+- `tr-az` (29.9 MiB): Turkish, Azerbaijani
+- `tt-ba` (36.0 MiB): Tatar, Bashkir
+- `uz` (32.6 MiB): Uzbek (Latin), Uzbek (Mixed), Uzbek (Cyrillic)
+- `vi` (35.1 MiB): Vietnamese
+- `yue` (37.9 MiB): Cantonese
+- `zh` (35.5 MiB): Chinese (Simplified), Chinese (Traditional)
+
+Source catalog: [`resources/TinyASR-languages.json`](resources/TinyASR-languages.json).
+
+</details>
+
+## Local features
+
+- **Clipboard-first auto-paste**: TinyFlow writes every transcript to the clipboard first. It sends `⌘V` only when Auto-Paste is enabled, event-posting access is granted, the target app is still frontmost, the focused field has not changed (when Accessibility trust allows checking), and neither secure input nor a password field is active. Otherwise it keeps the transcript on the clipboard and reports the reason in the menu status. When macOS permits pasteboard access without prompting, TinyFlow snapshots and restores the previous clipboard afterward.
+- **Personal Vocabulary**: store up to 200 local entries (per language or across all languages) as preferred term hints or exact text replacements. The **Review Corrections** tab lets you opt in to reviewing manual edits in memory (off by default).
+- **Coding & Agent Context** *(opt-in)*: biases TinyASR with local programming terms while a selected app is frontmost (**Antigravity**, **Antigravity IDE**, **Visual Studio Code**, **Zed**, **Ghostty**, or **Terminal**). No prompt submission, config writes, hooks, or audio sharing.
+- **Local audio & performance**: captures 16 kHz mono audio in memory using your chosen input device (saved by persistent UID), decodes on up to 4 Apple Silicon performance cores with 300 ms zero-padding, and unloads the idle model after 3 minutes.
+
+## Troubleshooting
+
+- **`Fn` opens Emoji, switches input source, or starts Apple Dictation**: open **System Settings → Keyboard** and set **Press Fn/Globe key to** to **Do Nothing**.
+- **Hold Fn still does not trigger after granting Input Monitoring**: quit and reopen TinyFlow once so macOS applies the grant.
+- **Permission toggles appear ON after an update or rebuild, but Fn or Auto-Paste stays blocked**: ad-hoc signed builds (`codesign --sign -`) use a `cdhash`-only designated requirement. Each rebuild changes that hash, so older System Settings entries can stay **ON** while failing code-requirement validation (`errSecCSReqFailed`, `-67050` — see Apple’s [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)).
+  1. Open **System Settings → Privacy & Security → Input Monitoring** and/or **Accessibility**.
+  2. Remove the stale **TinyFlow** entry (leave **Microphone** alone if it already works).
+  3. Click **+**, add the exact running `TinyFlow.app` (use **Reveal TinyFlow in Finder** in Settings/Setup, or `⌘⇧G` in the picker), and turn the toggle **on**.
+  4. Quit and reopen TinyFlow.
+- **`⌃⇧Space` unavailable**: another app may already have registered that shortcut. Use **Hold Fn** or the menu bar.
+- **No speech or microphone error**: confirm Microphone access is allowed and check the selected input device in **Settings**.
+- **Uninstall**: quit TinyFlow from its menu, drag **TinyFlow.app** from Applications to the Trash, and optionally remove downloaded packs in `~/Library/Application Support/TinyFlow/Models/` and its entries in **System Settings → Privacy & Security**.
+
+<details>
+<summary>Read-only diagnostics for identifying the running build & TCC mismatches</summary>
+
+You can also choose **Copy Diagnostics** from the more-options menu (`…`) in **TinyFlow Settings**, or run these read-only checks in Terminal:
+
+```sh
+ps -ax -o pid,lstart,command | grep 'TinyFlow.app/Contents/MacOS/TinyFlow' | grep -v grep
+lsof -p <PID> | grep 'TinyFlow.app/Contents/MacOS/TinyFlow'
+/Applications/TinyFlow.app/Contents/MacOS/TinyFlow --version
+codesign -dvvv --requirements - /Applications/TinyFlow.app
+log show --last 5m --predicate 'process == "tccd" AND eventMessage CONTAINS "TinyFlow"' --style compact
+```
+
+</details>
 
 ## Build from source
 
-Install Blood 0.0.26 and the Xcode Command Line Tools on an Apple Silicon Mac. [Blood 0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+Requirements: an Apple Silicon Mac running macOS 15+, Xcode Command Line Tools, and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 
 ```sh
 blood test
 ./scripts/build.sh
+./scripts/smoke.sh
 open dist/TinyFlow.app
 ```
 
-The build fetches the pinned TinyASR code, model, and a project-local Rust toolchain. It produces an app bundle and ZIP in `dist/`. Blood drives the dictation state. A native bridge connects it to the macOS menu bar, permissions, audio capture, and clipboard.
+`./scripts/build.sh` fetches and SHA-256-verifies the pinned TinyASR source, bundled models (`en.bin`, `silero_vad.onnx`), and isolated Rust toolchain into `.build/tinyasr`, compiles the Blood static library and `native/*.m` + `native/main.c` for `arm64` (macOS 15.0+), embeds license notices, signs the bundle, and writes:
 
-TinyFlow is MIT licensed. The app bundle includes licenses for the [TinyASR engine and model](https://github.com/dkaraush/tinyasr) and the Blood runtime.
+- `dist/TinyFlow.app`
+- `dist/TinyFlow-<version>-macos-arm64.dmg`
+- `dist/TinyFlow-<version>-macos-arm64.zip`
+- `dist/SHA256SUMS-<version>.txt`
+
+### Local stable signing (optional)
+
+To preserve TCC grants across your own rebuilds, sign with a certificate in your Keychain:
+
+```sh
+TINYFLOW_CODESIGN_IDENTITY="Your Certificate Name" ./scripts/build.sh
+```
+
+Distribution without Gatekeeper warnings still requires an Apple Developer ID certificate and notarization.
+
+### CLI & smoke tests
+
+The built binary also supports headless diagnostics and transcription:
+
+```sh
+dist/TinyFlow.app/Contents/MacOS/TinyFlow --version
+dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.wav
+```
+
+`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled models and license notices, checksums (when present), CLI speech/silence/error checks, and 8 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, and `fn-bubble-lifecycle.m`). Physical `Fn` holds and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
+
+## Architecture
+
+- **Blood** ([`tinyflow.blood`](tinyflow.blood)): deterministic dictation state machine and FFI action ordering.
+- **Native C / Objective-C** ([`native/main.c`](native/main.c), `native/*.m`): macOS AppKit UI, audio capture, listen-only `Fn` tap, Carbon hotkey, Accessibility/pasteboard delivery, model downloads, vocabulary, and TinyASR bridge.
+
+## Credits & license
+
+TinyFlow’s original code and documentation are **MIT** licensed — see [LICENSE](LICENSE).
+
+Bundled third-party components and notices are listed in [NOTICE](NOTICE) and packaged in `TinyFlow.app/Contents/Resources/licenses/`:
+
+- [TinyASR](https://github.com/dkaraush/tinyasr) inference library and [model distribution](https://huggingface.co/TelegramMessenger/TinyASR) (Apache 2.0; training corpus noted on the [YODAS v3 dataset card](https://huggingface.co/datasets/espnet/yodas3))
+- [Silero VAD](https://github.com/snakers4/silero-vad) (MIT)
+- [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26) runtime (MIT)
+- Rust standard library notices (`Rust-MIT.txt`, `LLVM-exception.txt`, `Unicode-3.0.txt`, `Rust-COPYRIGHT-library.html`)

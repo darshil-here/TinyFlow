@@ -4,21 +4,33 @@
 <dict>
     <key>CFBundleName</key>
     <string>TinyFlow</string>
+    <key>CFBundleDisplayName</key>
+    <string>TinyFlow</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.darshil-here.TinyFlow</string>
     <key>CFBundleExecutable</key>
     <string>TinyFlow</string>
+    <key>CFBundleIconFile</key>
+    <string>TinyFlow.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>6</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>arm64</string>
+    </array>
     <key>LSUIElement</key>
     <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>TinyFlow uses the microphone to transcribe your dictation on this Mac.</string>
+    <string>TinyFlow uses the microphone to transcribe your dictation locally on this Mac.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT License. Bundled third-party notices are in Contents/Resources/NOTICE.</string>
 </dict>
 </plist>

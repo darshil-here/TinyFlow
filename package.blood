@@ -7,6 +7,7 @@ Package {
             "tf_run",
             "tf_start_capture",
             "tf_finish_capture",
+            "tf_cancel_capture",
             "tf_deliver_transcript",
             "tf_show_status",
             "tf_prompt_accessibility",

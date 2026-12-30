@@ -1,0 +1,932 @@
+#import <ApplicationServices/ApplicationServices.h>
+#import <AVFoundation/AVFoundation.h>
+#import <Carbon/Carbon.h>
+#import <Cocoa/Cocoa.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "tinyflow-ui.h"
+#include "../native/paste.h"
+
+/*
+ * Permission-free tests for native/macos.m + native/paste.m covering:
+ * - tf_auto_paste_access_ready() (CGPreflightPostEventAccess, distinct from AXIsProcessTrusted)
+ * - tf_prompt_accessibility() (CGRequestPostEventAccess + mismatch message + AX prompt)
+ * - Same-focus auto-paste dispatch via CGEventPost(kCGSessionEventTap, ...) when
+ *   authorized vs denied / fallback cases (AX-only mismatch, post-only without AX,
+ *   pref OFF, self frontmost, active app changed, IsSecureEventInputEnabled,
+ *   secure text field, focus changed, focus race before post, post-access race,
+ *   clipboard restore vs external change vs macOS 15.4+ prompt-safe skip)
+ * - Fn hold-to-talk fallback when Input Monitoring is denied vs granted
+ *
+ * Uses in-memory pasteboard, fake AX elements, fake workspace, and recorded
+ * CGEventPost events. Never accesses real TCC, clipboard, audio, or other apps.
+ */
+
+static BOOL gTestPostEventAccess = NO;
+static BOOL gTestPostEventRequestResult = NO;
+static NSUInteger gTestPostEventRequestCalls = 0;
+static NSUInteger gTestPostEventPreflightCalls = 0;
+static NSUInteger gTestFailPostEventOnPreflightCall = 0;
+
+static BOOL gTestAXTrusted = NO;
+static BOOL gTestAXPromptSeen = NO;
+static NSUInteger gTestAXTrustedPromptCalls = 0;
+
+static BOOL gTestSecureEventInput = NO;
+
+static BOOL gTestAutoPastePref = YES;
+static BOOL gTestFnPref = YES;
+static BOOL gTestFnAccessGranted = NO;
+static BOOL gTestFnTapActive = NO;
+static BOOL gTestFnRequestResult = NO;
+static NSUInteger gTestFnRequestCalls = 0;
+static NSUInteger gTestFnSetEnabledCalls = 0;
+static NSUInteger gTestFnRetryCalls = 0;
+static int gTestLastFnSetEnabled = -1;
+
+static NSString *gTestOpenedURL = nil;
+static NSUInteger gTestOpenedURLCalls = 0;
+
+static CFStringRef gTestFocusOnCheck1 = NULL;
+static CFStringRef gTestFocusOnCheck2 = NULL;
+static NSUInteger gTestFocusQueryCount = 0;
+static BOOL gTestFocusIsSecure = NO;
+static AXError gTestFocusError = kAXErrorSuccess;
+
+typedef struct RecordedKeyEvent {
+    CGEventTapLocation tap;
+    CGEventSourceStateID sourceState;
+    CGKeyCode keycode;
+    CGEventFlags flags;
+    BOOL keyDown;
+} RecordedKeyEvent;
+
+static RecordedKeyEvent gPostedEvents[8];
+static NSUInteger gPostedEventCount = 0;
+
+@interface TestRunningApp : NSObject
+@property (nonatomic, assign) pid_t processIdentifier;
+@property (nonatomic, copy) NSString *localizedName;
+@property (nonatomic, assign, getter=isTerminated) BOOL terminated;
+@end
+
+@implementation TestRunningApp
+@end
+
+static TestRunningApp *gTestFrontApp = nil;
+
+@interface TestPasteboard : NSObject
+@property (nonatomic, strong) NSMutableArray<NSPasteboardItem *> *items;
+@property (nonatomic, assign) NSInteger changeCount;
+@property (nonatomic, assign) NSInteger accessBehavior;
++ (instancetype)generalPasteboard;
+- (NSArray<NSPasteboardItem *> *)pasteboardItems;
+- (NSInteger)clearContents;
+- (BOOL)writeObjects:(NSArray<id<NSPasteboardWriting>> *)objects;
+- (BOOL)setString:(NSString *)string forType:(NSPasteboardType)dataType;
+- (NSString *)stringForType:(NSPasteboardType)dataType;
+@end
+
+static TestPasteboard *gTestPasteboard = nil;
+
+@implementation TestPasteboard
++ (instancetype)generalPasteboard {
+    if (gTestPasteboard == nil) {
+        gTestPasteboard = [TestPasteboard new];
+        gTestPasteboard.items = [NSMutableArray array];
+    }
+    return gTestPasteboard;
+}
+- (NSArray<NSPasteboardItem *> *)pasteboardItems { return [self.items copy]; }
+- (NSInteger)clearContents {
+    [self.items removeAllObjects];
+    self.changeCount++;
+    return self.changeCount;
+}
+- (BOOL)writeObjects:(NSArray<id<NSPasteboardWriting>> *)objects {
+    for (id obj in objects) {
+        if ([obj isKindOfClass:[NSPasteboardItem class]]) {
+            [self.items addObject:(NSPasteboardItem *)obj];
+        }
+    }
+    self.changeCount++;
+    return YES;
+}
+- (BOOL)setString:(NSString *)string forType:(NSPasteboardType)dataType {
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    BOOL ok = [item setString:string forType:dataType];
+    if (ok) {
+        [self.items addObject:item];
+        self.changeCount++;
+    }
+    return ok;
+}
+- (NSString *)stringForType:(NSPasteboardType)dataType {
+    for (NSPasteboardItem *item in self.items) {
+        NSString *s = [item stringForType:dataType];
+        if (s != nil) return s;
+    }
+    return nil;
+}
+@end
+
+@interface TestWorkspace : NSObject
++ (instancetype)sharedWorkspace;
+- (NSRunningApplication *)frontmostApplication;
+- (BOOL)openURL:(NSURL *)url;
+- (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs;
+- (void)openApplicationAtURL:(NSURL *)applicationURL
+               configuration:(NSWorkspaceOpenConfiguration *)configuration
+           completionHandler:(void (^)(NSRunningApplication *app, NSError *error))completionHandler;
+- (NSNotificationCenter *)notificationCenter;
+@end
+
+@implementation TestWorkspace
++ (instancetype)sharedWorkspace {
+    static TestWorkspace *ws = nil;
+    if (ws == nil) ws = [TestWorkspace new];
+    return ws;
+}
+- (NSRunningApplication *)frontmostApplication {
+    return (NSRunningApplication *)gTestFrontApp;
+}
+- (BOOL)openURL:(NSURL *)url {
+    gTestOpenedURLCalls++;
+    gTestOpenedURL = url.absoluteString;
+    return YES;
+}
+- (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs {
+    (void)fileURLs;
+}
+- (void)openApplicationAtURL:(NSURL *)applicationURL
+               configuration:(NSWorkspaceOpenConfiguration *)configuration
+           completionHandler:(void (^)(NSRunningApplication *app, NSError *error))completionHandler {
+    (void)applicationURL; (void)configuration; (void)completionHandler;
+}
+- (NSNotificationCenter *)notificationCenter {
+    return [NSWorkspace sharedWorkspace].notificationCenter;
+}
+@end
+
+static bool test_preflight_post_event_access(void) {
+    gTestPostEventPreflightCalls++;
+    if (gTestFailPostEventOnPreflightCall > 0 &&
+        gTestPostEventPreflightCalls >= gTestFailPostEventOnPreflightCall) {
+        return false;
+    }
+    return gTestPostEventAccess ? true : false;
+}
+
+static bool test_request_post_event_access(void) {
+    gTestPostEventRequestCalls++;
+    gTestPostEventAccess = gTestPostEventRequestResult;
+    return gTestPostEventRequestResult ? true : false;
+}
+
+static Boolean test_is_secure_event_input_enabled(void) {
+    return gTestSecureEventInput ? true : false;
+}
+
+/* Fake CoreGraphics keyboard event objects backed by CFMutableDictionary so real CFRelease frees them. */
+static CGEventSourceRef test_event_source_create(CGEventSourceStateID stateID) {
+    CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(d, CFSTR("sourceState"), (__bridge const void *)@((int)stateID));
+    return (CGEventSourceRef)d;
+}
+static CGEventRef test_keyboard_event_create(CGEventSourceRef source, CGKeyCode keycode, bool keyDown) {
+    CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    NSNumber *st = @(0);
+    if (source != NULL) {
+        NSNumber *found = (__bridge NSNumber *)CFDictionaryGetValue((CFDictionaryRef)source, CFSTR("sourceState"));
+        if (found != nil) st = found;
+    }
+    CFDictionarySetValue(d, CFSTR("sourceState"), (__bridge const void *)st);
+    CFDictionarySetValue(d, CFSTR("keycode"), (__bridge const void *)@(keycode));
+    CFDictionarySetValue(d, CFSTR("keyDown"), (__bridge const void *)@(keyDown ? YES : NO));
+    CFDictionarySetValue(d, CFSTR("flags"), (__bridge const void *)@((uint64_t)0));
+    return (CGEventRef)d;
+}
+static void test_event_set_flags(CGEventRef event, CGEventFlags flags) {
+    CFMutableDictionaryRef d = (CFMutableDictionaryRef)event;
+    CFDictionarySetValue(d, CFSTR("flags"), (__bridge const void *)@((uint64_t)flags));
+}
+static void test_event_post(CGEventTapLocation tap, CGEventRef event) {
+    if (gPostedEventCount >= 8) return;
+    CFDictionaryRef d = (CFDictionaryRef)event;
+    NSNumber *st = (__bridge NSNumber *)CFDictionaryGetValue(d, CFSTR("sourceState"));
+    NSNumber *kc = (__bridge NSNumber *)CFDictionaryGetValue(d, CFSTR("keycode"));
+    NSNumber *kd = (__bridge NSNumber *)CFDictionaryGetValue(d, CFSTR("keyDown"));
+    NSNumber *fl = (__bridge NSNumber *)CFDictionaryGetValue(d, CFSTR("flags"));
+    gPostedEvents[gPostedEventCount++] = (RecordedKeyEvent){
+        .tap = tap,
+        .sourceState = (CGEventSourceStateID)st.intValue,
+        .keycode = (CGKeyCode)kc.unsignedShortValue,
+        .flags = (CGEventFlags)fl.unsignedLongLongValue,
+        .keyDown = kd.boolValue,
+    };
+}
+
+static Boolean test_ax_trusted_with_options(CFDictionaryRef options) {
+    gTestAXTrustedPromptCalls++;
+    NSDictionary *dict = (__bridge NSDictionary *)options;
+    gTestAXPromptSeen = [dict[(__bridge id)kAXTrustedCheckOptionPrompt] boolValue];
+    return gTestAXTrusted ? true : false;
+}
+
+static AXUIElementRef test_ax_create_app(pid_t pid) {
+    (void)pid;
+    return (AXUIElementRef)CFStringCreateCopy(NULL, CFSTR("test-ax-app"));
+}
+static AXError test_ax_set_timeout(AXUIElementRef element, float timeout) {
+    (void)element; (void)timeout;
+    return kAXErrorSuccess;
+}
+static AXError test_ax_copy_attr(AXUIElementRef element, CFStringRef attr, CFTypeRef *value) {
+    (void)element;
+    if (CFStringCompare(attr, kAXFocusedUIElementAttribute, 0) == kCFCompareEqualTo) {
+        gTestFocusQueryCount++;
+        if (gTestFocusError != kAXErrorSuccess) {
+            *value = NULL;
+            return gTestFocusError;
+        }
+        CFStringRef chosen = (gTestFocusQueryCount == 1) ? gTestFocusOnCheck1 : gTestFocusOnCheck2;
+        if (chosen == NULL) {
+            *value = NULL;
+            return kAXErrorNoValue;
+        }
+        *value = CFRetain(chosen);
+        return kAXErrorSuccess;
+    }
+    if (CFStringCompare(attr, kAXSubroleAttribute, 0) == kCFCompareEqualTo) {
+        if (gTestFocusIsSecure) {
+            *value = CFRetain(kAXSecureTextFieldSubrole);
+            return kAXErrorSuccess;
+        }
+        *value = NULL;
+        return kAXErrorNoValue;
+    }
+    *value = NULL;
+    return kAXErrorAttributeUnsupported;
+}
+
+/* Blood / UI / Fn / ASR contract stubs. */
+uint32_t tf_dispatch(uint32_t state, uint32_t event) { (void)event; return state; }
+NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { return @[]; }
+int32_t tf_asr_transcribe_pcm(const char *m, const char *l, const char *c, const float *s, size_t n, uint8_t *o, size_t cap) {
+    (void)m; (void)l; (void)c; (void)s; (void)n; (void)o; (void)cap;
+    return 0;
+}
+NSString *tf_setting_language(void) { return @"en"; }
+NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
+NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
+NSString *tf_setting_microphone_uid(void) { return @""; }
+BOOL tf_setting_fn_enabled(void) { return gTestFnPref; }
+BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
+void tf_show_settings(void) {}
+void tf_show_setup(void) {}
+void tf_show_setup_if_needed(void) {}
+TFPracticeReceiver tf_capture_practice_receiver(void) { return nil; }
+void tf_update_overlay(uint32_t status, NSString *detail, NSStatusBarButton *anchor) {
+    (void)status; (void)detail; (void)anchor;
+}
+void tf_update_overlay_with_mode(uint32_t status,
+                                 NSString *detail,
+                                 NSStatusBarButton *anchor,
+                                 uint32_t mode,
+                                 TFAudioLevelProvider level_provider) {
+    (void)status; (void)detail; (void)anchor; (void)mode; (void)level_provider;
+}
+void tf_show_vocabulary(void) {}
+NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
+NSView *tf_agent_settings_view(void) { return [NSView new]; }
+NSString *tf_vocabulary_context(NSString *language) { (void)language; return @""; }
+NSString *tf_vocabulary_apply(NSString *text, NSString *language) { (void)language; return text; }
+void tf_vocabulary_record_transcript(NSString *text, NSString *language) { (void)text; (void)language; }
+NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
+
+void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; (void)s; }
+int tf_fn_tap_is_active(void) { return gTestFnTapActive ? 1 : 0; }
+uint32_t tf_fn_tap_status(void) {
+    if (!gTestFnPref) return TF_FN_TAP_DISABLED;
+    if (gTestFnTapActive) return TF_FN_TAP_ACTIVE;
+    return gTestFnAccessGranted ? TF_FN_TAP_UNAVAILABLE : TF_FN_TAP_PERMISSION_DENIED;
+}
+int tf_fn_tap_access_granted(void) { return gTestFnAccessGranted ? 1 : 0; }
+int tf_fn_tap_request_access(void) {
+    gTestFnRequestCalls++;
+    if (gTestFnRequestResult) {
+        gTestFnAccessGranted = YES;
+    }
+    return gTestFnRequestResult ? 1 : 0;
+}
+int tf_fn_tap_set_enabled(int enabled) {
+    gTestFnSetEnabledCalls++;
+    gTestLastFnSetEnabled = enabled;
+    gTestFnTapActive = (enabled && gTestFnAccessGranted);
+    return gTestFnTapActive ? 1 : 0;
+}
+int tf_fn_tap_retry(void) {
+    gTestFnRetryCalls++;
+    gTestFnTapActive = (gTestFnPref && gTestFnAccessGranted);
+    return gTestFnTapActive ? 1 : 0;
+}
+void tf_fn_tap_reset_gesture(void) {}
+void tf_fn_tap_shutdown(void) {}
+
+@implementation TFAudioCapture
+- (BOOL)startWithDeviceUID:(NSString *)u ended:(TFAudioEnded)e error:(NSError **)err {
+    (void)u; (void)e; (void)err;
+    return NO;
+}
+- (NSData *)stop { return [NSData data]; }
+- (void)cancel {}
+- (float)currentLevel { return 0.0f; }
+@end
+
+#define NSPasteboard TestPasteboard
+#define NSWorkspace TestWorkspace
+#define CGPreflightPostEventAccess() test_preflight_post_event_access()
+#define CGRequestPostEventAccess() test_request_post_event_access()
+#define IsSecureEventInputEnabled() test_is_secure_event_input_enabled()
+#define AXIsProcessTrusted() (gTestAXTrusted)
+#define AXIsProcessTrustedWithOptions(opts) test_ax_trusted_with_options(opts)
+#define AXUIElementCreateApplication(pid) test_ax_create_app(pid)
+#define AXUIElementSetMessagingTimeout(el, t) test_ax_set_timeout(el, t)
+#define AXUIElementCopyAttributeValue(el, attr, val) test_ax_copy_attr(el, attr, val)
+#define AXUIElementGetTypeID() CFStringGetTypeID()
+#define CGEventSourceCreate(s) test_event_source_create(s)
+#define CGEventCreateKeyboardEvent(src, kc, down) test_keyboard_event_create(src, kc, down)
+#define CGEventSetFlags(ev, fl) test_event_set_flags(ev, fl)
+#define CGEventPost(tap, ev) test_event_post(tap, ev)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"
+#import "../native/macos.m"
+#pragma clang diagnostic pop
+#undef CGEventPost
+#undef CGEventSetFlags
+#undef CGEventCreateKeyboardEvent
+#undef CGEventSourceCreate
+#undef AXUIElementGetTypeID
+#undef AXUIElementCopyAttributeValue
+#undef AXUIElementSetMessagingTimeout
+#undef AXUIElementCreateApplication
+#undef AXIsProcessTrustedWithOptions
+#undef AXIsProcessTrusted
+#undef IsSecureEventInputEnabled
+#undef CGRequestPostEventAccess
+#undef CGPreflightPostEventAccess
+#undef NSWorkspace
+#undef NSPasteboard
+
+static void check(BOOL condition, const char *message) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static TestRunningApp *make_app(pid_t pid, NSString *name) {
+    TestRunningApp *app = [TestRunningApp new];
+    app.processIdentifier = pid;
+    app.localizedName = name;
+    app.terminated = NO;
+    return app;
+}
+
+static void reset_env(void) {
+    gTestPostEventAccess = NO;
+    gTestPostEventRequestResult = NO;
+    gTestPostEventRequestCalls = 0;
+    gTestPostEventPreflightCalls = 0;
+    gTestFailPostEventOnPreflightCall = 0;
+
+    gTestAXTrusted = NO;
+    gTestAXPromptSeen = NO;
+    gTestAXTrustedPromptCalls = 0;
+    gTestSecureEventInput = NO;
+
+    gTestAutoPastePref = YES;
+    gTestFnPref = YES;
+    gTestFnAccessGranted = NO;
+    gTestFnTapActive = NO;
+    gTestFnRequestResult = NO;
+    gTestFnRequestCalls = 0;
+    gTestFnSetEnabledCalls = 0;
+    gTestFnRetryCalls = 0;
+    gTestLastFnSetEnabled = -1;
+    gTestOpenedURL = nil;
+    gTestOpenedURLCalls = 0;
+
+    gTestFocusOnCheck1 = CFSTR("ax-field-1");
+    gTestFocusOnCheck2 = CFSTR("ax-field-1");
+    gTestFocusQueryCount = 0;
+    gTestFocusIsSecure = NO;
+    gTestFocusError = kAXErrorSuccess;
+    gPostedEventCount = 0;
+
+    gTestPasteboard = [TestPasteboard new];
+    gTestPasteboard.items = [NSMutableArray array];
+    gTestPasteboard.changeCount = 10;
+    if (@available(macOS 15.4, *)) {
+        gTestPasteboard.accessBehavior = NSPasteboardAccessBehaviorAlwaysAllow;
+    }
+
+    gTestFrontApp = make_app(99999, @"TextEdit");
+    gReadyDelivery = nil;
+    gLastTranscript = nil;
+    gLastOutcomeDetail = nil;
+    gHotKeyRegistered = YES;
+    gStatus = TF_DONE;
+    tf_cancel_pending_paste_restore();
+}
+
+static void seed_delivery(TestRunningApp *target, CFStringRef startFocus, NSString *text) {
+    TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
+    ctx.targetApp = (NSRunningApplication *)target;
+    ctx.focusedAXElement = (startFocus != NULL) ? (__bridge id)startFocus : nil;
+    ctx.language = @"en";
+    ctx.pendingTranscript = text;
+    gReadyDelivery = ctx;
+}
+
+static void assert_session_cmd_v_posted(const char *label) {
+    check(gPostedEventCount == 2, label);
+    check(gPostedEvents[0].tap == kCGSessionEventTap &&
+          gPostedEvents[0].sourceState == kCGEventSourceStatePrivate &&
+          gPostedEvents[0].keycode == kVK_ANSI_V &&
+          gPostedEvents[0].flags == kCGEventFlagMaskCommand &&
+          gPostedEvents[0].keyDown == YES, label);
+    check(gPostedEvents[1].tap == kCGSessionEventTap &&
+          gPostedEvents[1].sourceState == kCGEventSourceStatePrivate &&
+          gPostedEvents[1].keycode == kVK_ANSI_V &&
+          gPostedEvents[1].flags == kCGEventFlagMaskCommand &&
+          gPostedEvents[1].keyDown == NO, label);
+}
+
+static void test_permission_readiness_and_prompts(void) {
+    /* Both denied -> not ready, prompt requests post-event access and opens Accessibility. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = NO;
+    check(tf_auto_paste_access_ready() == NO,
+          "tf_auto_paste_access_ready must be NO when post-event access is denied.");
+    tf_prompt_accessibility();
+    check(gTestPostEventRequestCalls == 1,
+          "tf_prompt_accessibility must call CGRequestPostEventAccess when denied.");
+    check(gTestAXTrustedPromptCalls == 0,
+          "tf_prompt_accessibility must stop before AX prompt when post-event request is denied.");
+    check(gTestOpenedURLCalls == 1 && [gTestOpenedURL containsString:@"Privacy_Accessibility"],
+          "tf_prompt_accessibility must open Privacy_Accessibility when post-event access is denied.");
+
+    /* Mismatch: AX trusted YES, post-event access NO -> still NOT ready, guides re-add. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = YES;
+    gTestPostEventRequestResult = NO;
+    check(tf_auto_paste_access_ready() == NO,
+          "tf_auto_paste_access_ready must reflect post-event access even when AXIsProcessTrusted is YES.");
+    tf_prompt_accessibility();
+    check(gTestPostEventRequestCalls == 1,
+          "Mismatch case must request post-event access.");
+    check(gTestOpenedURLCalls == 1 && [gTestOpenedURL containsString:@"Privacy_Accessibility"],
+          "Mismatch case must open Privacy_Accessibility.");
+    check([gLastOutcomeDetail containsString:@"re-add"],
+          "Mismatch prompt message must tell user to remove and re-add TinyFlow.");
+
+    /* Post-event granted, AX read denied -> ready is YES, requests AX trust for focus checks without opening Settings. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = NO;
+    check(tf_auto_paste_access_ready() == YES,
+          "tf_auto_paste_access_ready must be YES when CGPreflightPostEventAccess is YES.");
+    tf_prompt_accessibility();
+    check(gTestPostEventRequestCalls == 0,
+          "Must not call CGRequestPostEventAccess when already granted.");
+    check(gTestAXTrustedPromptCalls == 1 && gTestAXPromptSeen == YES,
+          "Must prompt AX trust for focus checks when post-event is granted but AX is not.");
+    check(gTestOpenedURLCalls == 0,
+          "Must not open System Settings when post-event access is already granted.");
+
+    /* Both granted -> ready YES, no prompts, no Settings. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    check(tf_auto_paste_access_ready() == YES, "tf_auto_paste_access_ready must be YES when both granted.");
+    tf_prompt_accessibility();
+    check(gTestPostEventRequestCalls == 0 && gTestAXTrustedPromptCalls == 0 && gTestOpenedURLCalls == 0,
+          "Must not prompt or open Settings when both post-event and AX are granted.");
+}
+
+static void test_same_focus_authorized_paste_and_restore(void) {
+    TestRunningApp *textEdit = make_app(99999, @"TextEdit");
+
+    /* Full authorization: posts Cmd+V via kCGSessionEventTap with private source state, then restores clipboard. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"hello world");
+
+    tf_deliver_transcript();
+    assert_session_cmd_v_posted("Authorized same-focus delivery must post Cmd+V to kCGSessionEventTap with private source.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"hello world"],
+          "Transcript must be written to pasteboard before posting Cmd+V.");
+
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
+          "Prior clipboard must be restored after auto-paste when unchanged.");
+
+    /* Post-event granted WITHOUT AX read access still posts Cmd+V when same target app is frontmost. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = NO;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, NULL, @"post only");
+    tf_deliver_transcript();
+    assert_session_cmd_v_posted("Post-event grant without AX read must still post Cmd+V to matching frontmost app.");
+
+    /* External clipboard change before restore timer fires preserves newer clipboard. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"second");
+    tf_deliver_transcript();
+    assert_session_cmd_v_posted("Second authorized delivery must post Cmd+V.");
+    [gTestPasteboard clearContents];
+    [gTestPasteboard setString:@"USER_NEW" forType:NSPasteboardTypeString];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"USER_NEW"],
+          "Newer user clipboard content must not be overwritten by delayed restore.");
+
+    /* macOS 15.4+ non-AlwaysAllow pasteboard skips snapshot/restore and keeps transcript on clipboard. */
+    if (@available(macOS 15.4, *)) {
+        reset_env();
+        gTestPostEventAccess = YES;
+        gTestAXTrusted = YES;
+        gTestAutoPastePref = YES;
+        gTestPasteboard.accessBehavior = NSPasteboardAccessBehaviorAsk;
+        seed_delivery(textEdit, CFSTR("ax-field-1"), @"kept on clipboard");
+        tf_deliver_transcript();
+        assert_session_cmd_v_posted("Prompt-safe pasteboard mode must still post Cmd+V when authorized.");
+        check([gLastOutcomeDetail containsString:@"clipboard"],
+              "Outcome should report clipboard retention when restore is skipped.");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
+        check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"kept on clipboard"],
+              "Transcript stays on clipboard when snapshot/restore is skipped.");
+    }
+}
+
+static void test_paste_denied_and_focus_fallbacks(void) {
+    TestRunningApp *textEdit = make_app(99999, @"TextEdit");
+    TestRunningApp *otherApp = make_app(88888, @"Safari");
+    TestRunningApp *selfApp = make_app([[NSProcessInfo processInfo] processIdentifier], @"TinyFlow");
+
+    /* 1. Post-event denied + AX denied -> copies to clipboard, no Cmd+V, mentions Accessibility. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = NO;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"needs access");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Denied post-event access must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"needs access"],
+          "Denied post-event access must copy transcript to clipboard.");
+    check([gLastOutcomeDetail containsString:@"Accessibility"],
+          "Denied post-event outcome must mention Accessibility.");
+
+    /* 2. Mismatch: AX trusted YES, post-event denied -> no Cmd+V, mentions re-add. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"mismatch");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Post-event mismatch must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"mismatch"],
+          "Post-event mismatch must copy transcript to clipboard.");
+    check([gLastOutcomeDetail containsString:@"re-add"],
+          "Post-event mismatch outcome must instruct remove and re-add.");
+
+    /* 3. Pref explicitly OFF with both permissions granted -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = NO;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"pref off");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Auto-paste OFF must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"pref off"],
+          "Auto-paste OFF must copy transcript to clipboard.");
+    check([gLastOutcomeDetail containsString:@"off"],
+          "Auto-paste OFF outcome must explain auto-paste is off.");
+
+    /* 4. Self app frontmost -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = selfApp;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"self active");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Self frontmost must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"self active"],
+          "Self frontmost must copy transcript to clipboard.");
+
+    /* 5. Active app changed -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = otherApp;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"app switched");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "App change must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"app switched"],
+          "App change must copy transcript to clipboard.");
+
+    /* 6. IsSecureEventInputEnabled() -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestSecureEventInput = YES;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"secure input");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Secure event input must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"secure input"],
+          "Secure event input must copy transcript to clipboard.");
+    check([gLastOutcomeDetail containsString:@"secure input"],
+          "Secure event input outcome must explain secure input.");
+
+    /* 7. Secure text field -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestFocusIsSecure = YES;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"secret field");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Secure text field must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"secret field"],
+          "Secure text field must copy transcript to clipboard.");
+
+    /* 8. Focused field changed -> copies to clipboard, no Cmd+V. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestFocusOnCheck1 = CFSTR("ax-field-2");
+    gTestFocusOnCheck2 = CFSTR("ax-field-2");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"field switched");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Focused field change must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"field switched"],
+          "Focused field change must copy transcript to clipboard.");
+
+    /* 9. Focus changes right between check 1 and post -> cancels paste, keeps non-transient clipboard. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestFocusOnCheck1 = CFSTR("ax-field-1");
+    gTestFocusOnCheck2 = CFSTR("ax-field-moved");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"raced focus");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Focus race before post must not post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"raced focus"],
+          "Focus race before post must leave transcript on clipboard.");
+    check([gTestPasteboard.items.firstObject dataForType:kTFTransientPasteboardType] == nil,
+          "Fallback clipboard write after focus race must not remain transient.");
+
+    /* 10. Post-event access revoked right before CGEventPost -> cancels paste, keeps non-transient clipboard. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestFailPostEventOnPreflightCall = 3;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"revoked midflight");
+    tf_deliver_transcript();
+    check(gPostedEventCount == 0, "Revoked post-event access right before post must not call CGEventPost.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"revoked midflight"],
+          "Revoked post-event access must keep transcript on clipboard.");
+    check([gTestPasteboard.items.firstObject dataForType:kTFTransientPasteboardType] == nil,
+          "Fallback clipboard write after revoked access must not remain transient.");
+}
+
+static void test_fn_fallback_and_explicit_request(void) {
+    /* Denied Input Monitoring: never prompts on preference sync, hotkey hint stays available. */
+    reset_env();
+    gTestFnPref = YES;
+    gTestFnAccessGranted = NO;
+    gTestFnTapActive = NO;
+    gHotKeyRegistered = YES;
+
+    check(tf_fn_access_ready() == NO, "Fn readiness must be NO when tap is inactive.");
+    tf_input_preferences_changed();
+    check(gTestFnSetEnabledCalls == 1 && gTestLastFnSetEnabled == 1,
+          "Preference sync should attempt quiet tap setup when Fn is enabled.");
+    check(gTestFnRequestCalls == 0,
+          "Preference sync must never call tf_fn_tap_request_access implicitly.");
+    check([tf_shortcut_hint() containsString:@"⌃⇧Space"],
+          "Shortcut hint must fall back to ⌃⇧Space when Fn tap is inactive.");
+
+    /* Explicit Fn request denied opens Privacy_ListenEvent. */
+    gTestFnRequestResult = NO;
+    tf_request_fn_access();
+    check(gTestFnRequestCalls == 1, "Explicit tf_request_fn_access must request access.");
+    check(gTestOpenedURLCalls == 1 && [gTestOpenedURL containsString:@"Privacy_ListenEvent"],
+          "Denied Fn access request must open Privacy_ListenEvent.");
+
+    /* Explicit Fn request granted activates tap quietly without opening System Settings. */
+    reset_env();
+    gTestFnPref = YES;
+    gTestFnAccessGranted = NO;
+    gTestFnRequestResult = YES;
+    tf_request_fn_access();
+    check(gTestFnRequestCalls == 1, "Explicit Fn request must invoke tf_fn_tap_request_access when not yet granted.");
+    check(tf_fn_access_ready() == YES, "Fn readiness must turn YES once granted and tap active.");
+    check(gTestOpenedURLCalls == 0, "Granted Fn access must not open System Settings.");
+    check([tf_shortcut_hint() containsString:@"Fn"],
+          "Shortcut hint should advertise Hold Fn once tap is active.");
+
+    /* Preflight granted but live tap stays inactive -> retries quietly via tf_fn_tap_retry without re-prompting. */
+    reset_env();
+    gTestFnPref = YES;
+    gTestFnAccessGranted = YES;
+    gTestFnTapActive = NO;
+    gTestFnRequestCalls = 0;
+    tf_request_fn_access();
+    check(gTestFnRequestCalls == 0,
+          "Must not call tf_fn_tap_request_access when listen preflight is already granted.");
+    check(gTestFnRetryCalls == 1,
+          "Must retry quiet tap setup via tf_fn_tap_retry when listen preflight is granted but tap is inactive.");
+    check(gTestOpenedURLCalls == 0,
+          "Must not open System Settings when listen preflight is already granted.");
+}
+
+static void test_menu_prompts_version_and_diagnostics(void) {
+    reset_env();
+    gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    gMenu = tf_build_menu(nil, nil);
+    gStatusItem.menu = gMenu;
+
+    /* 1. Menu contains only the concise real actions (no disabled boilerplate or diagnostics submenu). */
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSMenuItem *item in gMenu.itemArray) {
+        if (item.isSeparatorItem) {
+            continue;
+        }
+        check(item.submenu == nil, "Open menu must not contain a diagnostics submenu.");
+        check(item.action != nil, "Open menu must not contain inert disabled boilerplate rows.");
+        [titles addObject:item.title];
+    }
+    NSArray<NSString *> *expectedTitles = @[
+        @"Start Dictation",
+        @"Copy Last Transcript",
+        @"Personal Vocabulary…",
+        @"Settings…",
+        @"Quit TinyFlow",
+    ];
+    check([titles isEqualToArray:expectedTitles],
+          "Open menu must expose only Start/Stop, Copy Last Transcript, Personal Vocabulary, Settings, and Quit TinyFlow.");
+
+    /* 2. Menu bar icon button stays steady with no glyph/dot/title/tint/completion tooltip across all states. */
+    uint32_t allStates[] = {
+        TF_READY, TF_STARTING, TF_RECORDING, TF_TRANSCRIBING,
+        TF_MICROPHONE_ERROR, TF_EMPTY, TF_RECOGNITION_ERROR, TF_DONE, TF_HOTKEY_ERROR
+    };
+    gTestFnPref = YES;
+    gTestFnAccessGranted = NO;
+    gTestFnTapActive = NO;
+    gTestAutoPastePref = YES;
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = NO;
+    for (size_t i = 0; i < sizeof(allStates) / sizeof(allStates[0]); i++) {
+        gStatus = allStates[i];
+        tf_refresh_menu();
+        NSStatusBarButton *btn = gStatusItem.button;
+        check(btn.contentTintColor == nil, "Menu bar icon must not apply status tint in any state.");
+        check(btn.toolTip == nil, "Menu bar icon must not show status or completion tooltip in any state.");
+        if (btn.image != nil) {
+            check(!btn.image.isTemplate, "Menu bar icon must preserve shaded artwork (template=NO).");
+            check(btn.title.length == 0, "Menu bar icon with image must not show title text.");
+        }
+    }
+
+    /* 3. Toggle action title/enabled and Copy Last Transcript reflect real state. */
+    gStatus = TF_READY;
+    gLastTranscript = nil;
+    tf_refresh_menu();
+    check([gToggleItem.title isEqualToString:@"Start Dictation"] && gToggleItem.enabled,
+          "Ready state must enable Start Dictation.");
+    check(!gCopyLastItem.enabled, "Copy Last Transcript must be disabled when empty.");
+
+    gStatus = TF_RECORDING;
+    gLastTranscript = @"Sample";
+    tf_refresh_menu();
+    check([gToggleItem.title isEqualToString:@"Stop Dictation"] && gToggleItem.enabled,
+          "Recording state must enable Stop Dictation.");
+    check(gCopyLastItem.enabled, "Copy Last Transcript must enable when transcript exists.");
+
+    gStatus = TF_TRANSCRIBING;
+    tf_refresh_menu();
+    check([gToggleItem.title isEqualToString:@"Transcribing…"] && !gToggleItem.enabled,
+          "Transcribing state must disable toggle item.");
+
+    /* 4. Unverified insertion wording after posting Cmd+V. */
+    TestRunningApp *textEdit = make_app(99999, @"TextEdit");
+    gTestFrontApp = textEdit;
+    gStatus = TF_DONE;
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"SECRET_PHRASE_SHOULD_NOT_DIAG");
+    tf_deliver_transcript();
+    check([gLastOutcomeDetail containsString:@"unverified"] ||
+          [gLastOutcomeDetail containsString:@"Sending ⌘V"],
+          "Post outcome must not claim verified insertion.");
+
+    /* 5. Build identity label & diagnostics remain available for Settings/Setup. */
+    check(tf_bundle_version_label().length > 0,
+          "Bundle version label must remain available for Settings.");
+    NSString *diag = tf_format_diagnostics(@"0.2.0 (2)",
+                                           @"/tmp/TinyFlow.app",
+                                           4242,
+                                           AVAuthorizationStatusAuthorized,
+                                           YES, YES, NO,
+                                           YES, NO, YES,
+                                           YES);
+    check([diag containsString:@"0.2.0 (2)"] &&
+          [diag containsString:@"4242"] &&
+          [diag containsString:@"/tmp/TinyFlow.app"] &&
+          [diag containsString:@"Listen preflight: Allowed"] &&
+          [diag containsString:@"Event tap: Inactive"] &&
+          [diag containsString:@"Post-event preflight: Denied"] &&
+          [diag containsString:@"Accessibility trust: Trusted"] &&
+          ![diag containsString:@"SECRET_PHRASE_SHOULD_NOT_DIAG"],
+          "Diagnostics must include version, PID, app path, split flags, and zero user text.");
+
+    /* 6. Multi-representation PNG loader produces bounded 22pt image with 1x and @2x reps. */
+    NSString *tmpBundleDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"tf-icon-test-%@", [NSUUID UUID].UUIDString]];
+    NSString *resDir = [tmpBundleDir stringByAppendingPathComponent:@"Contents/Resources"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:resDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *svg1x = nil;
+    int dims[2] = { 22, 44 };
+    NSString *names[2] = { @"TinyFlowMenuBarIcon.png", @"TinyFlowMenuBarIcon@2x.png" };
+    for (int i = 0; i < 2; i++) {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+            initWithBitmapDataPlanes:NULL
+                          pixelsWide:dims[i]
+                          pixelsHigh:dims[i]
+                       bitsPerSample:8
+                     samplesPerPixel:4
+                            hasAlpha:YES
+                            isPlanar:NO
+                      colorSpaceName:NSDeviceRGBColorSpace
+                         bytesPerRow:0
+                        bitsPerPixel:0];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        [png writeToFile:[resDir stringByAppendingPathComponent:names[i]] atomically:YES];
+        if (i == 0) svg1x = png;
+    }
+    check(svg1x.length > 0, "Synthetic 22x22 PNG must be written.");
+    NSBundle *testBundle = [NSBundle bundleWithPath:tmpBundleDir];
+    NSImage *loaded = tf_load_menu_bar_image_from_bundle(testBundle);
+    check(loaded != nil, "Menu bar image loader must load 1x/@2x PNGs from bundle.");
+    check(!loaded.isTemplate, "Loaded menu bar image must keep template=NO.");
+    check(loaded.size.width == 22.0 && loaded.size.height == 22.0,
+          "Loaded menu bar image must have 22x22 pt logical size.");
+    check(loaded.representations.count == 2,
+          "Loaded menu bar image must contain both 1x and @2x representations.");
+    [fm removeItemAtPath:tmpBundleDir error:nil];
+}
+
+int main(void) {
+    @autoreleasepool {
+        test_permission_readiness_and_prompts();
+        test_same_focus_authorized_paste_and_restore();
+        test_paste_denied_and_focus_fallbacks();
+        test_fn_fallback_and_explicit_request();
+        test_menu_prompts_version_and_diagnostics();
+        puts("Permissions readiness, same-focus paste dispatch, and Fn fallback tests passed.");
+    }
+    return EXIT_SUCCESS;
+}

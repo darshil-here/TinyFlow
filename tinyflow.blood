@@ -1,10 +1,11 @@
 namespace tinyflow
 
-/// Native macOS/Rust host ports supplied by the linking binary.
+/// Native macOS host ports supplied by the linking binary.
 extern service Native {
     fn run() = "tf_run"
     fn start_capture() = "tf_start_capture"
     fn finish_capture() = "tf_finish_capture"
+    fn cancel_capture() = "tf_cancel_capture"
     fn deliver_transcript() = "tf_deliver_transcript"
     fn show_status(status: u32) = "tf_show_status"
     fn prompt_accessibility() = "tf_prompt_accessibility"
@@ -53,7 +54,7 @@ pub fn State.from_u32(raw: u32) -> Option<State> {
     }
 }
 
-/// Input events sent from the native bridge into `tf_dispatch` (1..=9).
+/// Input events sent from the native bridge into `tf_dispatch` (1..=12).
 @derive(Copy, Eq)
 pub enum Event {
     Toggle,
@@ -65,6 +66,9 @@ pub enum Event {
     EnablePaste,
     CaptureEnded,
     HotkeyFailed,
+    HoldStart,
+    HoldEnd,
+    Cancel,
 }
 
 pub fn Event.from_u32(raw: u32) -> Option<Event> {
@@ -78,6 +82,9 @@ pub fn Event.from_u32(raw: u32) -> Option<Event> {
         7 => .Some(.EnablePaste),
         8 => .Some(.CaptureEnded),
         9 => .Some(.HotkeyFailed),
+        10 => .Some(.HoldStart),
+        11 => .Some(.HoldEnd),
+        12 => .Some(.Cancel),
         _ => .None,
     }
 }
@@ -89,6 +96,7 @@ pub enum Action {
     ShowStatus(State),
     StartCapture,
     FinishCapture,
+    CancelCapture,
     DeliverTranscript,
     PromptAccessibility,
 }
@@ -134,13 +142,21 @@ pub fn transition(state: State, event: Event) -> Transition {
             next: state,
             actions: Actions.one(.PromptAccessibility),
         },
-        (.Ready | .MicrophoneError | .Empty | .RecognitionError | .Done | .HotkeyError, .Toggle) => Transition {
+        (.Ready | .MicrophoneError | .Empty | .RecognitionError | .Done | .HotkeyError, .Toggle | .HoldStart) => Transition {
             next: .Starting,
             actions: Actions.two(.ShowStatus(.Starting), .StartCapture),
         },
         (.Starting, .CaptureStarted) => move_to(.Recording),
         (.Starting | .Recording, .CaptureFailed) => move_to(.MicrophoneError),
-        (.Recording, .Toggle | .CaptureEnded) => Transition {
+        (.Starting, .HoldEnd) => Transition {
+            next: .Ready,
+            actions: Actions.two(.CancelCapture, .ShowStatus(.Ready)),
+        },
+        (.Starting | .Recording, .Cancel) => Transition {
+            next: .Ready,
+            actions: Actions.two(.CancelCapture, .ShowStatus(.Ready)),
+        },
+        (.Recording, .Toggle | .HoldEnd | .CaptureEnded) => Transition {
             next: .Transcribing,
             actions: Actions.two(.ShowStatus(.Transcribing), .FinishCapture),
         },
@@ -174,6 +190,7 @@ priv fn run_action(action: Action) needs { Native } {
         .ShowStatus(status) => Native.show_status(status.to_u32()),
         .StartCapture => Native.start_capture(),
         .FinishCapture => Native.finish_capture(),
+        .CancelCapture => Native.cancel_capture(),
         .DeliverTranscript => Native.deliver_transcript(),
         .PromptAccessibility => Native.prompt_accessibility(),
     }
