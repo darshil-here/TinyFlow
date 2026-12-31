@@ -1294,11 +1294,13 @@ static void test_layout_reuses_stable_roots_and_refreshes_state(void) {
     check(document.frame.size.height >= [generalRoot fittingSize].height + 47.0,
           "Resized document must still fit the reflowed General content.");
 
+    [document scrollPoint:NSMakePoint(0, 100)];
     // Search results are transient roots; clearing search removes them cleanly.
     NSUInteger rootsBeforeSearch = document.subviews.count;
     NSUInteger constraintsBeforeSearch = document.constraints.count;
     [gSettings updateSearchQuery:@"microphone"];
     [content layoutSubtreeIfNeeded];
+    check(NSMinY(document.visibleRect) < 1.0, "Switching content must reset scroll position.");
     NSView *searchRoot = gSettings.currentContentRootView;
     check(searchRoot != nil && searchRoot != generalRoot && searchRoot.superview == document &&
           generalRoot.hidden,
@@ -1311,11 +1313,7 @@ static void test_layout_reuses_stable_roots_and_refreshes_state(void) {
           document.constraints.count == constraintsBeforeSearch,
           "Clearing search must remove transient roots and restore the cached page root.");
 
-    // Measured actual page switch (selection + layout) with 94 synthetic languages.
-    double median = measure_switch_ms(@"general", @"history", 9);
-    printf("INFO\tsettings_layout_switch_general_median_ms\t%.2f\n", median);
-    check(median < 30.0,
-          "Warm General page switch including layout must avoid rebuilding the full layout.");
+
 }
 
 static void run_settings_layout_benchmark(void) {

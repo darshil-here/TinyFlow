@@ -40,7 +40,6 @@ static TFSettingsController *gSettings = nil;
 @property (nonatomic, strong) NSView *contentDocumentView;
 @property (nonatomic, strong) NSView *currentContentRootView;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSView *> *pageRootsById;
-@property (nonatomic, strong) NSMapTable<NSView *, NSArray<NSLayoutConstraint *> *> *contentRootConstraints;
 @property (nonatomic, strong) NSButton *footerMenuButton;
 @property (nonatomic, strong) NSTextField *versionLabel;
 @property (nonatomic, strong) TFSettingSearchRegistry *registry;
@@ -163,7 +162,6 @@ static TFSettingsController *gSettings = nil;
     _registry = [[TFSettingSearchRegistry alloc] init];
     _pageById = [NSMutableDictionary dictionary];
     _pageRootsById = [NSMutableDictionary dictionary];
-    _contentRootConstraints = [NSMapTable strongToStrongObjectsMapTable];
     _pageControllers = @[
         tf_settings_general_page(_registry),
         tf_settings_audio_page(_registry),
@@ -445,59 +443,30 @@ static TFSettingsController *gSettings = nil;
     }
 }
 
-- (BOOL)isCachedPageRoot:(NSView *)view {
-    for (NSView *root in self.pageRootsById.allValues) {
-        if (root == view) return YES;
-    }
-    return NO;
-}
-
 - (void)setContentRoot:(NSView *)content {
-    if (content == nil) return;
-    TFSettingFlippedView *doc = (TFSettingFlippedView *)self.contentDocumentView;
-    if (doc == nil) {
-        doc = [[TFSettingFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 600.0, 400.0)];
-        doc.autoresizingMask = NSViewWidthSizable;
-        [self.contentScrollView setDocumentView:doc];
-        self.contentDocumentView = doc;
-    }
-    if (self.currentContentRootView == content) {
-        [self layoutContentDocument];
-        [self configureKeyViewLoop];
-        return;
-    }
+    NSView *doc = self.contentDocumentView;
     NSView *oldRoot = self.currentContentRootView;
-    if (oldRoot != nil) {
-        NSArray<NSLayoutConstraint *> *oldConstraints = [self.contentRootConstraints objectForKey:oldRoot];
-        if ([self isCachedPageRoot:oldRoot]) {
+    if (oldRoot && oldRoot != content) {
+        if ([self.pageRootsById.allValues containsObject:oldRoot]) {
             oldRoot.hidden = YES;
         } else {
-            if (oldConstraints.count > 0) {
-                [NSLayoutConstraint deactivateConstraints:oldConstraints];
-                [doc removeConstraints:oldConstraints];
-            }
-            [self.contentRootConstraints removeObjectForKey:oldRoot];
+            // Removing a transient search root also removes its constraints to doc.
             [oldRoot removeFromSuperview];
         }
     }
-
-    NSArray<NSLayoutConstraint *> *constraints = [self.contentRootConstraints objectForKey:content];
     if (content.superview != doc) {
         content.translatesAutoresizingMaskIntoConstraints = NO;
         [doc addSubview:content];
-    }
-    if (constraints == nil) {
-        constraints = @[
+        [NSLayoutConstraint activateConstraints:@[
             [content.topAnchor constraintEqualToAnchor:doc.topAnchor constant:24.0],
             [content.leadingAnchor constraintEqualToAnchor:doc.leadingAnchor constant:28.0],
             [content.trailingAnchor constraintEqualToAnchor:doc.trailingAnchor constant:-28.0],
-        ];
-        [self.contentRootConstraints setObject:constraints forKey:content];
+        ]];
     }
     content.hidden = NO;
-    for (NSLayoutConstraint *constraint in constraints) constraint.active = YES;
     self.currentContentRootView = content;
     [self layoutContentDocument];
+    if (oldRoot != content) [doc scrollPoint:NSZeroPoint];
     [self configureKeyViewLoop];
 }
 
