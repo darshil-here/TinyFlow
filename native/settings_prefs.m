@@ -161,6 +161,23 @@ TFUpdateChannel tf_update_channel_from_pref_value(NSString * _Nullable value) {
     return [value.lowercaseString isEqualToString:@"beta"] ? TFUpdateChannelBeta : TFUpdateChannelStable;
 }
 
+NSString *tf_sound_style_display_name(TFSoundStyle style) {
+    switch (style) {
+        case TFSoundStyleClassicKeys: return @"Classic keys";
+        case TFSoundStyleSoft: return @"Soft";
+    }
+    return @"Classic keys";
+}
+
+NSString *tf_sound_summary_text(BOOL enabled, TFSoundStyle style, double volume) {
+    if (!enabled) return @"Off";
+    if (volume < 0.0) volume = 0.0;
+    if (volume > 1.0) volume = 1.0;
+    NSInteger percent = (NSInteger)(volume * 100.0 + 0.5);
+    return [NSString stringWithFormat:@"On · %@ · %ld%%",
+            tf_sound_style_display_name(style), (long)percent];
+}
+
 #pragma mark - Old Shortcut Compatibility Mapping
 
 static TFShortcutKeyFamily tf_family_from_old_dictation_key(NSString * _Nullable oldValue) {

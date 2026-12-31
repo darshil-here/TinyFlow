@@ -319,6 +319,8 @@ BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return NO; }
+TFSoundStyle tf_setting_sound_style(void) { return TFSoundStyleClassicKeys; }
+double tf_setting_sound_volume(void) { return 0.5; }
 void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}

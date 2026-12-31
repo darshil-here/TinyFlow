@@ -314,6 +314,7 @@ static void test_noop_activate(id self, SEL _cmd) {
 #import "../native/settings_audio.m"
 #import "../native/settings_history.m"
 #import "../native/settings_cleanup.m"
+#import "../native/updates.m"
 #import "../native/settings_application.m"
 #import "../native/settings_integrations.m"
 #import "../native/settings.m"

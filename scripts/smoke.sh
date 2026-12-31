@@ -394,6 +394,13 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -framework ServiceManagement -o "$tmp/settings-shell"
 "$tmp/settings-shell"
 
+echo "Running update version, release selection, evaluation, and request test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" "$root/tests/updates.m" "$root/native/updates.m" \
+    -framework AppKit -framework Foundation \
+    -o "$tmp/updates"
+"$tmp/updates"
+
 echo "Running permissions paste-dispatch and shortcut fallback test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" -I "$root/native" \

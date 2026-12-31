@@ -125,6 +125,8 @@ NSString *tf_sound_style_pref_value(TFSoundStyle style);
 TFSoundStyle tf_sound_style_from_pref_value(NSString * _Nullable value);
 NSString *tf_update_channel_pref_value(TFUpdateChannel channel);
 TFUpdateChannel tf_update_channel_from_pref_value(NSString * _Nullable value);
+NSString *tf_sound_style_display_name(TFSoundStyle style);
+NSString *tf_sound_summary_text(BOOL enabled, TFSoundStyle style, double volume);
 
 BOOL tf_setting_sound_enabled(void);
 void tf_set_pref_sound_enabled(BOOL enabled);
