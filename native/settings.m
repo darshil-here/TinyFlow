@@ -39,6 +39,8 @@ static TFSettingsController *gSettings = nil;
 @property (nonatomic, strong) NSScrollView *contentScrollView;
 @property (nonatomic, strong) NSView *contentDocumentView;
 @property (nonatomic, strong) NSView *currentContentRootView;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSView *> *pageRootsById;
+@property (nonatomic, strong) NSMapTable<NSView *, NSArray<NSLayoutConstraint *> *> *contentRootConstraints;
 @property (nonatomic, strong) NSButton *footerMenuButton;
 @property (nonatomic, strong) NSTextField *versionLabel;
 @property (nonatomic, strong) TFSettingSearchRegistry *registry;
@@ -160,6 +162,8 @@ static TFSettingsController *gSettings = nil;
 
     _registry = [[TFSettingSearchRegistry alloc] init];
     _pageById = [NSMutableDictionary dictionary];
+    _pageRootsById = [NSMutableDictionary dictionary];
+    _contentRootConstraints = [NSMapTable strongToStrongObjectsMapTable];
     _pageControllers = @[
         tf_settings_general_page(_registry),
         tf_settings_audio_page(_registry),
@@ -346,8 +350,8 @@ static TFSettingsController *gSettings = nil;
         [self.contentScrollView.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
     ]];
 
-    TFSettingFlippedView *emptyDoc = [[TFSettingFlippedView alloc] initWithFrame:NSZeroRect];
-    emptyDoc.translatesAutoresizingMaskIntoConstraints = NO;
+    TFSettingFlippedView *emptyDoc = [[TFSettingFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 600.0, 400.0)];
+    emptyDoc.autoresizingMask = NSViewWidthSizable;
     self.contentScrollView.documentView = emptyDoc;
     self.contentDocumentView = emptyDoc;
     self.builtUI = YES;
@@ -421,30 +425,77 @@ static TFSettingsController *gSettings = nil;
 #pragma mark - Content
 
 - (void)layoutContentDocument {
-    if (self.currentContentRootView == nil || self.contentDocumentView == nil) return;
+    NSView *root = self.currentContentRootView;
+    NSView *doc = self.contentDocumentView;
+    if (root == nil || doc == nil) return;
     CGFloat width = MAX(320.0, self.contentScrollView.contentSize.width);
-    [self.currentContentRootView layoutSubtreeIfNeeded];
-    CGFloat contentHeight = [self.currentContentRootView fittingSize].height;
+    if (fabs(doc.frame.size.width - width) > 0.5) {
+        NSRect frame = doc.frame;
+        frame.size.width = width;
+        doc.frame = frame;
+    }
+    [root layoutSubtreeIfNeeded];
+    CGFloat contentHeight = root.frame.size.height;
     if (contentHeight < 1.0) contentHeight = 200.0;
     CGFloat height = MAX(contentHeight + 48.0, self.contentScrollView.contentSize.height);
-    self.contentDocumentView.frame = NSMakeRect(0.0, 0.0, width, height);
-    [self.contentDocumentView layoutSubtreeIfNeeded];
+    NSRect target = NSMakeRect(0.0, 0.0, width, height);
+    if (!NSEqualRects(doc.frame, target)) {
+        doc.frame = target;
+        [doc layoutSubtreeIfNeeded];
+    }
+}
+
+- (BOOL)isCachedPageRoot:(NSView *)view {
+    for (NSView *root in self.pageRootsById.allValues) {
+        if (root == view) return YES;
+    }
+    return NO;
 }
 
 - (void)setContentRoot:(NSView *)content {
-    TFSettingFlippedView *doc = [[TFSettingFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 600.0, 400.0)];
-    doc.autoresizingMask = NSViewWidthSizable;
-    [self.contentScrollView setDocumentView:doc];
-    self.contentDocumentView = doc;
+    if (content == nil) return;
+    TFSettingFlippedView *doc = (TFSettingFlippedView *)self.contentDocumentView;
+    if (doc == nil) {
+        doc = [[TFSettingFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 600.0, 400.0)];
+        doc.autoresizingMask = NSViewWidthSizable;
+        [self.contentScrollView setDocumentView:doc];
+        self.contentDocumentView = doc;
+    }
+    if (self.currentContentRootView == content) {
+        [self layoutContentDocument];
+        [self configureKeyViewLoop];
+        return;
+    }
+    NSView *oldRoot = self.currentContentRootView;
+    if (oldRoot != nil) {
+        NSArray<NSLayoutConstraint *> *oldConstraints = [self.contentRootConstraints objectForKey:oldRoot];
+        if ([self isCachedPageRoot:oldRoot]) {
+            oldRoot.hidden = YES;
+        } else {
+            if (oldConstraints.count > 0) {
+                [NSLayoutConstraint deactivateConstraints:oldConstraints];
+                [doc removeConstraints:oldConstraints];
+            }
+            [self.contentRootConstraints removeObjectForKey:oldRoot];
+            [oldRoot removeFromSuperview];
+        }
+    }
 
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [doc addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [content.topAnchor constraintEqualToAnchor:doc.topAnchor constant:24.0],
-        [content.leadingAnchor constraintEqualToAnchor:doc.leadingAnchor constant:28.0],
-        [content.trailingAnchor constraintEqualToAnchor:doc.trailingAnchor constant:-28.0],
-        [content.bottomAnchor constraintLessThanOrEqualToAnchor:doc.bottomAnchor constant:-24.0],
-    ]];
+    NSArray<NSLayoutConstraint *> *constraints = [self.contentRootConstraints objectForKey:content];
+    if (content.superview != doc) {
+        content.translatesAutoresizingMaskIntoConstraints = NO;
+        [doc addSubview:content];
+    }
+    if (constraints == nil) {
+        constraints = @[
+            [content.topAnchor constraintEqualToAnchor:doc.topAnchor constant:24.0],
+            [content.leadingAnchor constraintEqualToAnchor:doc.leadingAnchor constant:28.0],
+            [content.trailingAnchor constraintEqualToAnchor:doc.trailingAnchor constant:-28.0],
+        ];
+        [self.contentRootConstraints setObject:constraints forKey:content];
+    }
+    content.hidden = NO;
+    for (NSLayoutConstraint *constraint in constraints) constraint.active = YES;
     self.currentContentRootView = content;
     [self layoutContentDocument];
     [self configureKeyViewLoop];
@@ -471,7 +522,11 @@ static TFSettingsController *gSettings = nil;
         [self.pageTable scrollRowToVisible:(NSInteger)index];
         self.updatingSelection = NO;
     }
-    NSView *root = [self pageRootForPage:page];
+    NSView *root = self.pageRootsById[pageId];
+    if (root == nil) {
+        root = [self pageRootForPage:page];
+        self.pageRootsById[pageId] = root;
+    }
     [self setContentRoot:root];
 }
 
