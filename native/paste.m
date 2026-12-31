@@ -61,35 +61,35 @@ const char *tf_auto_paste_fallback_message(TFAutoPasteOutcome outcome, int befor
         case TF_PASTE_PROCEED:
             return "";
         case TF_PASTE_FALLBACK_DISABLED:
-            return "Copied to clipboard (auto-paste is off).";
+            return "Copied — press ⌘V (auto-paste is off).";
         case TF_PASTE_FALLBACK_NO_POST_EVENT_ACCESS:
-            return "Copied to clipboard (Accessibility blocked; allow or re-add this app and relaunch).";
+            return "Copied — press ⌘V (Accessibility blocked; allow or re-add this app and relaunch).";
         case TF_PASTE_FALLBACK_POST_EVENT_MISMATCH:
-            return "Copied to clipboard (event posting blocked; remove and re-add this app in Accessibility, then relaunch).";
+            return "Copied — press ⌘V (event posting blocked; remove and re-add this app in Accessibility, then relaunch).";
         case TF_PASTE_FALLBACK_NO_TARGET_APP:
-            return "Copied to clipboard (no target app active).";
+            return "Copied — press ⌘V (no target app active).";
         case TF_PASTE_FALLBACK_SELF_FRONTMOST:
             return before_post
-                ? "Copied to clipboard (TinyFlow window became active before paste)."
-                : "Copied to clipboard (TinyFlow window is active).";
+                ? "Copied — press ⌘V (TinyFlow window became active before paste)."
+                : "Copied — press ⌘V (TinyFlow window is active).";
         case TF_PASTE_FALLBACK_APP_CHANGED:
             return before_post
-                ? "Copied to clipboard (active app changed before paste)."
-                : "Copied to clipboard (active app changed).";
+                ? "Copied — press ⌘V (active app changed before paste)."
+                : "Copied — press ⌘V (active app changed).";
         case TF_PASTE_FALLBACK_SECURE_INPUT:
-            return "Copied to clipboard (secure input active).";
+            return "Copied — press ⌘V (secure input active).";
         case TF_PASTE_FALLBACK_SECURE_FIELD:
-            return "Copied to clipboard (secure text field).";
+            return "Copied — press ⌘V (secure text field).";
         case TF_PASTE_FALLBACK_AX_UNAVAILABLE:
-            return "Copied to clipboard (Accessibility unavailable for focus check).";
+            return "Copied — press ⌘V (Accessibility unavailable for focus check).";
         case TF_PASTE_FALLBACK_FOCUS_UNVERIFIED:
-            return "Copied to clipboard (could not verify focused field).";
+            return "Copied — press ⌘V (could not verify focused field).";
         case TF_PASTE_FALLBACK_FOCUS_CHANGED:
             return before_post
-                ? "Copied to clipboard (focus changed before paste)."
-                : "Copied to clipboard (focused field changed).";
+                ? "Copied — press ⌘V (focus changed before paste)."
+                : "Copied — press ⌘V (focused field changed).";
     }
-    return "Copied to clipboard.";
+    return "Copied — press ⌘V.";
 }
 
 TFAutoPasteMenuMode tf_auto_paste_menu_mode(int pref_enabled,

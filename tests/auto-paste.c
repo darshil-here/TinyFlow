@@ -190,7 +190,31 @@ int main(void) {
     expect_int(tf_auto_paste_should_restore_clipboard(1, 0), 0,
                "restore skipped when clipboard snapshot not allowed");
 
-    /* 13. Fn menu mode distinguishes Off, blocked/stale, listener-failed, and true ready. */
+    /* 13. Every copy-fallback message leads with the explicit "Copied — press ⌘V" action. */
+    {
+        const char *prefix = "Copied — press ⌘V";
+        size_t prefix_len = strlen(prefix);
+        for (int outcome = (int)TF_PASTE_FALLBACK_DISABLED;
+             outcome <= (int)TF_PASTE_FALLBACK_FOCUS_CHANGED;
+             outcome++) {
+            const char *before = tf_auto_paste_fallback_message((TFAutoPasteOutcome)outcome, 0);
+            const char *after = tf_auto_paste_fallback_message((TFAutoPasteOutcome)outcome, 1);
+            if (strncmp(before, prefix, prefix_len) != 0 ||
+                strncmp(after, prefix, prefix_len) != 0) {
+                fprintf(stderr, "FAIL copy-fallback prefix for outcome %d: before=\"%s\" after=\"%s\"\n",
+                        outcome, before, after);
+                exit(EXIT_FAILURE);
+            }
+        }
+        expect_contains(tf_auto_paste_fallback_message(TF_PASTE_FALLBACK_DISABLED, 0),
+                        "Copied — press ⌘V (auto-paste is off).",
+                        "disabled fallback leads with Copied — press ⌘V and keeps reason");
+        expect_contains(tf_auto_paste_fallback_message(TF_PASTE_FALLBACK_SECURE_INPUT, 0),
+                        "Copied — press ⌘V (secure input active).",
+                        "secure input fallback leads with Copied — press ⌘V and keeps reason");
+    }
+
+    /* 14. Fn menu mode distinguishes Off, blocked/stale, listener-failed, and true ready. */
     expect_int((int)tf_fn_menu_mode(0, 0, 0), (int)TF_FN_MENU_OFF, "Fn pref OFF while denied");
     expect_int((int)tf_fn_menu_mode(0, 1, 1), (int)TF_FN_MENU_OFF, "Fn pref OFF while ready");
     expect_int((int)tf_fn_menu_mode(1, 0, 0), (int)TF_FN_MENU_NEEDS_PERMISSION,

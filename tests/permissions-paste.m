@@ -53,6 +53,10 @@ static int gTestLastFnSetEnabled = -1;
 
 static NSString *gTestOpenedURL = nil;
 static NSUInteger gTestOpenedURLCalls = 0;
+static NSUInteger gTestOverlayCalls = 0;
+static uint32_t gTestLastOverlayStatus = TF_READY;
+static uint32_t gTestLastOverlayMode = TF_OVERLAY_SUPPRESSED;
+static NSString *gTestLastOverlayDetail = nil;
 
 static CFStringRef gTestFocusOnCheck1 = NULL;
 static CFStringRef gTestFocusOnCheck2 = NULL;
@@ -302,14 +306,18 @@ void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}
 TFPracticeReceiver tf_capture_practice_receiver(void) { return nil; }
 void tf_update_overlay(uint32_t status, NSString *detail, NSStatusBarButton *anchor) {
-    (void)status; (void)detail; (void)anchor;
+    tf_update_overlay_with_mode(status, detail, anchor, TF_OVERLAY_STANDARD, NULL);
 }
 void tf_update_overlay_with_mode(uint32_t status,
                                  NSString *detail,
                                  NSStatusBarButton *anchor,
                                  uint32_t mode,
                                  TFAudioLevelProvider level_provider) {
-    (void)status; (void)detail; (void)anchor; (void)mode; (void)level_provider;
+    (void)anchor; (void)level_provider;
+    gTestOverlayCalls++;
+    gTestLastOverlayStatus = status;
+    gTestLastOverlayMode = mode;
+    gTestLastOverlayDetail = detail ?: @"";
 }
 void tf_show_vocabulary(void) {}
 NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
@@ -505,6 +513,10 @@ static void reset_env(void) {
     gToggleShortcut = tf_toggle_shortcut_none();
     gTestOpenedURL = nil;
     gTestOpenedURLCalls = 0;
+    gTestOverlayCalls = 0;
+    gTestLastOverlayStatus = TF_READY;
+    gTestLastOverlayMode = TF_OVERLAY_SUPPRESSED;
+    gTestLastOverlayDetail = nil;
     gTestPreloadCalls = 0;
 
     gTestFocusOnCheck1 = CFSTR("ax-field-1");
@@ -525,7 +537,9 @@ static void reset_env(void) {
     gReadyDelivery = nil;
     gLastTranscript = nil;
     gLastOutcomeDetail = nil;
+    gLastDeliveryCopyFallback = NO;
     gStatus = TF_DONE;
+    gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     tf_cancel_pending_paste_restore();
 }
 
@@ -622,6 +636,11 @@ static void test_same_focus_authorized_paste_and_restore(void) {
     assert_session_cmd_v_posted("Authorized same-focus delivery must post Cmd+V to kCGSessionEventTap with private source.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"hello world"],
           "Transcript must be written to pasteboard before posting Cmd+V.");
+    check(gTestLastOverlayMode == TF_OVERLAY_SUPPRESSED &&
+          ![gTestLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Successful auto-paste TF_DONE must not show the Copied fallback overlay.");
+    check(!gLastDeliveryCopyFallback,
+          "Successful auto-paste must not mark delivery as copy fallback.");
 
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
@@ -688,6 +707,11 @@ static void test_paste_denied_and_focus_fallbacks(void) {
           "Denied post-event access must copy transcript to clipboard.");
     check([gLastOutcomeDetail containsString:@"Accessibility"],
           "Denied post-event outcome must mention Accessibility.");
+    check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
+          "Denied post-event outcome must lead with Copied — press ⌘V.");
+    check(gTestLastOverlayMode == TF_OVERLAY_STANDARD && gTestLastOverlayStatus == TF_DONE &&
+          [gTestLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Copy-fallback delivery must surface the standard TF_DONE Copied overlay.");
 
     /* 2. Mismatch: AX trusted YES, post-event denied -> no Cmd+V, mentions re-add. */
     reset_env();
@@ -700,8 +724,9 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Post-event mismatch must not post Cmd+V.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"mismatch"],
           "Post-event mismatch must copy transcript to clipboard.");
-    check([gLastOutcomeDetail containsString:@"re-add"],
-          "Post-event mismatch outcome must instruct remove and re-add.");
+    check([gLastOutcomeDetail containsString:@"re-add"] &&
+          [gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
+          "Post-event mismatch outcome must lead with Copied — press ⌘V and instruct remove and re-add.");
 
     /* 3. Pref explicitly OFF with both permissions granted -> copies to clipboard, no Cmd+V. */
     reset_env();
@@ -714,8 +739,8 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Auto-paste OFF must not post Cmd+V.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"pref off"],
           "Auto-paste OFF must copy transcript to clipboard.");
-    check([gLastOutcomeDetail containsString:@"off"],
-          "Auto-paste OFF outcome must explain auto-paste is off.");
+    check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
+          "Auto-paste OFF outcome must lead with Copied — press ⌘V and explain auto-paste is off.");
 
     /* 4. Self app frontmost -> copies to clipboard, no Cmd+V. */
     reset_env();
@@ -728,6 +753,8 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Self frontmost must not post Cmd+V.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"self active"],
           "Self frontmost must copy transcript to clipboard.");
+    check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
+          "Self frontmost outcome must lead with Copied — press ⌘V.");
 
     /* 5. Active app changed -> copies to clipboard, no Cmd+V. */
     reset_env();
@@ -753,8 +780,9 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Secure event input must not post Cmd+V.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"secure input"],
           "Secure event input must copy transcript to clipboard.");
-    check([gLastOutcomeDetail containsString:@"secure input"],
-          "Secure event input outcome must explain secure input.");
+    check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"] &&
+          [gLastOutcomeDetail containsString:@"secure input"],
+          "Secure event input outcome must lead with Copied — press ⌘V and explain secure input.");
 
     /* 7. Secure text field -> copies to clipboard, no Cmd+V. */
     reset_env();
@@ -796,6 +824,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Focus race before post must not post Cmd+V.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"raced focus"],
           "Focus race before post must leave transcript on clipboard.");
+    check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
+          "Focus race fallback outcome must lead with Copied — press ⌘V.");
+    check(gTestLastOverlayMode == TF_OVERLAY_STANDARD && gTestLastOverlayStatus == TF_DONE,
+          "Focus race copy fallback must surface the standard Copied overlay.");
     check([gTestPasteboard.items.firstObject dataForType:kTFTransientPasteboardType] == nil,
           "Fallback clipboard write after focus race must not remain transient.");
 
@@ -811,8 +843,108 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     check(gPostedEventCount == 0, "Revoked post-event access right before post must not call CGEventPost.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"revoked midflight"],
           "Revoked post-event access must keep transcript on clipboard.");
+    check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V (could not post paste event)."],
+          "Failed paste event outcome must lead with Copied — press ⌘V and explain the post failure.");
     check([gTestPasteboard.items.firstObject dataForType:kTFTransientPasteboardType] == nil,
           "Fallback clipboard write after revoked access must not remain transient.");
+}
+
+static void test_copy_last_and_restore_on_quit(void) {
+    TestRunningApp *textEdit = make_app(99999, @"TextEdit");
+    TFAppDelegate *delegate = [TFAppDelegate new];
+    NSNotification *terminateNote = [NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil];
+
+    /* Copy Last copies cached transcript, reports Copied — press ⌘V., and cancels pending restore. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"last transcript");
+    tf_deliver_transcript();
+    assert_session_cmd_v_posted("Setup delivery for Copy Last must post Cmd+V.");
+    check(gPendingRestoreActive, "Auto-paste must schedule a pending clipboard restore.");
+    check(tf_has_last_transcript(), "Delivered transcript must be available for Copy Last.");
+    [delegate copyLastTranscript:nil];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"last transcript"],
+          "Copy Last must write the last transcript to the clipboard.");
+    check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V."],
+          "Copy Last outcome must report Copied — press ⌘V.");
+    check(!gPendingRestoreActive && gPendingRestoreItems == nil,
+          "Copy Last must cancel any pending auto-paste clipboard restore.");
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"last transcript"],
+          "Delayed auto-paste restore must not overwrite Copy Last content.");
+
+    /* Copy Last with no transcript does nothing and leaves clipboard intact. */
+    reset_env();
+    [gTestPasteboard setString:@"KEEP" forType:NSPasteboardTypeString];
+    gLastTranscript = nil;
+    check(!tf_has_last_transcript(), "Copy Last availability must be false without a cached transcript.");
+    [delegate copyLastTranscript:nil];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"KEEP"],
+          "Copy Last without a transcript must not change the clipboard.");
+
+    /* Quit restores previous clipboard when TinyFlow still owns the pasteboard. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"quit restore");
+    tf_deliver_transcript();
+    check(gPendingRestoreActive && [[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"quit restore"],
+          "Setup for quit restore must have pending TinyFlow-owned clipboard.");
+    [delegate applicationWillTerminate:terminateNote];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
+          "Quit must restore the previous clipboard when TinyFlow still owns it.");
+    check(!gPendingRestoreActive && gPendingRestoreItems == nil && gPendingRestoreComplete,
+          "Quit restore must clear pending restore state.");
+    NSInteger countAfterQuit = gTestPasteboard.changeCount;
+    [delegate applicationWillTerminate:terminateNote];
+    check(gTestPasteboard.changeCount == countAfterQuit &&
+          [[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
+          "Quit restore cleanup must be idempotent.");
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
+          "Cancelled delayed restore must not run after quit cleanup.");
+
+    /* Quit preserves a newer clipboard changed by another app after TinyFlow wrote the transcript. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"newer clipboard");
+    tf_deliver_transcript();
+    check(gPendingRestoreActive, "Setup for newer clipboard must schedule pending restore.");
+    [gTestPasteboard clearContents];
+    [gTestPasteboard setString:@"USER_NEW" forType:NSPasteboardTypeString];
+    [delegate applicationWillTerminate:terminateNote];
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"USER_NEW"],
+          "Quit must not overwrite a clipboard changed by another app.");
+    check(!gPendingRestoreActive && gPendingRestoreItems == nil,
+          "Quit must clear pending restore even when newer clipboard is preserved.");
+
+    /* Quit handles an empty saved clipboard by restoring it to empty. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"empty prior");
+    tf_deliver_transcript();
+    check(gPendingRestoreActive && gPendingRestoreItems.count == 0,
+          "Setup for empty clipboard restore must snapshot zero items.");
+    [delegate applicationWillTerminate:terminateNote];
+    check([gTestPasteboard stringForType:NSPasteboardTypeString] == nil &&
+          gTestPasteboard.items.count == 0,
+          "Quit must restore an empty saved clipboard.");
+    check(!gPendingRestoreActive && gPendingRestoreItems == nil,
+          "Quit must clear pending state after empty clipboard restore.");
 }
 
 static void test_fn_fallback_and_explicit_request(void) {
@@ -1130,6 +1262,7 @@ int main(void) {
         test_permission_readiness_and_prompts();
         test_same_focus_authorized_paste_and_restore();
         test_paste_denied_and_focus_fallbacks();
+        test_copy_last_and_restore_on_quit();
         test_fn_fallback_and_explicit_request();
         test_toggle_shortcut_registration_and_conflict();
         test_escape_hotkey_registration_lifecycle();

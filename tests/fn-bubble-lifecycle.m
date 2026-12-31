@@ -50,6 +50,7 @@ static dispatch_semaphore_t gTestPreloadGate = nil;
 static NSUInteger gOverlayCallCount = 0;
 static uint32_t gLastOverlayStatus = TF_READY;
 static uint32_t gLastOverlayMode = TF_OVERLAY_STANDARD;
+static NSString *gLastOverlayDetail = @"";
 static TFAudioLevelProvider gLastOverlayLevelProvider = NULL;
 static BOOL gSawFnBubbleDuringSession = NO;
 static BOOL gSawStandardOverlayDuringSession = NO;
@@ -239,10 +240,11 @@ void tf_update_overlay_with_mode(uint32_t status,
                                  NSStatusBarButton *anchor,
                                  uint32_t mode,
                                  TFAudioLevelProvider level_provider) {
-    (void)detail; (void)anchor;
+    (void)anchor;
     gOverlayCallCount++;
     gLastOverlayStatus = status;
     gLastOverlayMode = mode;
+    gLastOverlayDetail = detail ?: @"";
     gLastOverlayLevelProvider = level_provider;
     if (mode == TF_OVERLAY_FN_BUBBLE) gSawFnBubbleDuringSession = YES;
     if (mode == TF_OVERLAY_STANDARD) gSawStandardOverlayDuringSession = YES;
@@ -401,6 +403,9 @@ static void reset_state(void) {
     gActiveCapture = nil;
     gReadyDelivery = nil;
     gLastTranscript = nil;
+    gLastOutcomeDetail = nil;
+    gLastDeliveryCopyFallback = NO;
+    tf_cancel_pending_paste_restore();
     gTestMicStatus = AVAuthorizationStatusAuthorized;
     gTestStartShouldSucceed = YES;
     gTestCaptureLevel = 0.0f;
@@ -438,6 +443,7 @@ static void reset_state(void) {
     gOverlayCallCount = 0;
     gLastOverlayStatus = TF_READY;
     gLastOverlayMode = TF_OVERLAY_STANDARD;
+    gLastOverlayDetail = @"";
     gLastOverlayLevelProvider = NULL;
     gSawFnBubbleDuringSession = NO;
     gSawStandardOverlayDuringSession = NO;
@@ -469,8 +475,13 @@ static void test_mode_selection_matrix(void) {
           "Toggle starting with mic blocked must suppress bubble flicker.");
     check(tf_overlay_mode_for_state(TF_TRANSCRIBING, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
           "Fn release transcribing must suppress old generic overlay.");
+    gLastDeliveryCopyFallback = NO;
     check(tf_overlay_mode_for_state(TF_DONE, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
-          "Fn completion TF_DONE must suppress old generic overlay.");
+          "Successful Fn completion TF_DONE must suppress old generic overlay.");
+    gLastDeliveryCopyFallback = YES;
+    check(tf_overlay_mode_for_state(TF_DONE, 0, 1, 0) == TF_OVERLAY_STANDARD,
+          "Copy-fallback Fn completion TF_DONE must show standard Copied overlay.");
+    gLastDeliveryCopyFallback = NO;
     check(tf_overlay_mode_for_state(TF_EMPTY, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
           "Fn completion TF_EMPTY must suppress old generic overlay.");
     check(tf_overlay_mode_for_state(TF_RECOGNITION_ERROR, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
@@ -530,15 +541,20 @@ static void test_hold_release_transcribe_deliver_and_suppress(void) {
     check(gDeliverCalls == 1, "Transcript delivery must still run after Fn release.");
     check([[TestBubblePasteboard generalPasteboard].lastString isEqualToString:@"Hello TinyFlow"],
           "Recognized text must still be delivered normally after Fn release.");
-    check(gLastOverlayMode == TF_OVERLAY_SUPPRESSED,
-          "Generic overlay must stay suppressed at TF_DONE.");
+    check(gLastOverlayMode == TF_OVERLAY_STANDARD && gLastOverlayStatus == TF_DONE &&
+          [gLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Copy-fallback at TF_DONE must show standard Copied overlay with ⌘V guidance.");
+    check(gSawStandardOverlayDuringSession,
+          "Copy-fallback completion must visibly surface the standard overlay.");
 
-    /* Subsequent menu/clipboard-restore refresh must NOT resurrect the generic overlay. */
+    /* Subsequent menu/clipboard-restore refresh keeps the copy-fallback overlay visible. */
     tf_refresh_menu();
-    check(gLastOverlayMode == TF_OVERLAY_SUPPRESSED && !gSawStandardOverlayDuringSession,
-          "Subsequent menu refresh after Fn completion must not show generic overlay.");
+    check(gLastOverlayMode == TF_OVERLAY_STANDARD && gLastOverlayStatus == TF_DONE &&
+          [gLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Subsequent menu refresh after copy-fallback must keep the standard Copied overlay.");
 
-    /* Next Mouse / Ctrl-Shift-Space toggle also uses compact bubble and never legacy standard banner. */
+    /* Next Mouse / Ctrl-Shift-Space toggle still uses compact bubble while recording. */
+    gSawStandardOverlayDuringSession = NO;
     tf_request_dictation_toggle();
     check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gLastOverlayMode == TF_OVERLAY_FN_BUBBLE; }),
           "Mouse / Ctrl-Shift-Space toggle must show compact bubble while recording.");
@@ -556,8 +572,9 @@ static void test_hold_release_transcribe_deliver_and_suppress(void) {
     ctx2.pendingTranscript = @"Toggle transcript";
     gReadyDelivery = ctx2;
     gState = tf_dispatch(gState, TF_TRANSCRIPT_READY);
-    check(gState == TF_DONE && gLastOverlayMode == TF_OVERLAY_SUPPRESSED && !gSawStandardOverlayDuringSession,
-          "Done after toggle must stay suppressed with zero legacy banner.");
+    check(gState == TF_DONE && gLastOverlayMode == TF_OVERLAY_STANDARD &&
+          [gLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Copy-fallback done after toggle must show standard Copied overlay.");
 }
 
 static void test_cancel_failure_and_tap_shutdown(void) {

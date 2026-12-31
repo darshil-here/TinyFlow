@@ -72,6 +72,8 @@ NSString *tf_toggle_shortcut_accessibility_label(TinyFlowToggleShortcut shortcut
 NSString *tf_bundle_version_label(void);
 NSString *tf_diagnostics_text(void);
 BOOL tf_copy_diagnostics_text(void);
+BOOL tf_has_last_transcript(void);
+BOOL tf_copy_last_transcript(void);
 void tf_request_dictation_toggle(void);
 void tf_request_fn_access(void);
 BOOL tf_fn_access_ready(void);

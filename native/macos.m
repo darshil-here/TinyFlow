@@ -72,6 +72,7 @@ static TFCaptureContext *gReadyDelivery = nil;
 static NSString *gLastTranscript = nil;
 static NSString *gLastErrorDetail = nil;
 static NSString *gLastOutcomeDetail = nil;
+static BOOL gLastDeliveryCopyFallback = NO;
 static NSString *gHotKeyErrorDetail = nil;
 static BOOL gMicPermissionDenied = NO;
 
@@ -325,6 +326,7 @@ static void tf_cancel_pending_paste_restore(void) {
     gPendingRestoreActive = NO;
     gPendingRestoreItems = nil;
     gPendingRestoreComplete = YES;
+    gPendingRestoreChangeCount = 0;
 }
 
 static BOOL tf_pasteboard_can_snapshot_without_prompt(NSPasteboard *pb) {
@@ -434,6 +436,30 @@ static BOOL tf_restore_pasteboard_if_unchanged(NSPasteboard *pb,
         return YES;
     }
     return [pb writeObjects:savedItems];
+}
+
+/*
+ * Quit cleanup: restore TinyFlow-owned clipboard content before terminating,
+ * but never overwrite a clipboard that another app or clipboard manager changed.
+ * Clears pending state and invalidates the delayed restore token so this is
+ * safe to call more than once.
+ */
+static void tf_restore_pending_paste_restore_on_quit(void) {
+    BOOL active = gPendingRestoreActive;
+    NSInteger expectedChangeCount = gPendingRestoreChangeCount;
+    NSArray<NSPasteboardItem *> *savedItems = gPendingRestoreItems;
+    gPasteRestoreToken++;
+    gPendingRestoreActive = NO;
+    gPendingRestoreItems = nil;
+    gPendingRestoreComplete = YES;
+    gPendingRestoreChangeCount = 0;
+    if (!active) {
+        return;
+    }
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    if (pb != nil && pb.changeCount == expectedChangeCount) {
+        tf_restore_pasteboard_if_unchanged(pb, expectedChangeCount, savedItems);
+    }
 }
 
 #pragma mark - Status UI, Diagnostics & Menu
@@ -705,6 +731,9 @@ static uint32_t tf_overlay_mode_for_state(uint32_t status,
     if (status == TF_MICROPHONE_ERROR || status == TF_HOTKEY_ERROR) {
         return TF_OVERLAY_STANDARD;
     }
+    if (status == TF_DONE && gLastDeliveryCopyFallback) {
+        return TF_OVERLAY_STANDARD;
+    }
     return TF_OVERLAY_SUPPRESSED;
 }
 
@@ -787,6 +816,29 @@ static void tf_refresh_menu(void) {
                                 button,
                                 overlayMode,
                                 (overlayMode == TF_OVERLAY_FN_BUBBLE) ? tf_current_audio_level : NULL);
+}
+
+BOOL tf_has_last_transcript(void) {
+    return gLastTranscript.length > 0 ? YES : NO;
+}
+
+BOOL tf_copy_last_transcript(void) {
+    if (gLastTranscript.length == 0) {
+        return NO;
+    }
+    /* Isolate Copy Last from any pending auto-paste clipboard restore. */
+    tf_cancel_pending_paste_restore();
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    BOOL ok = tf_write_string_to_pasteboard(pb, gLastTranscript, NO, NULL);
+    if (ok) {
+        gLastOutcomeDetail = @"Copied — press ⌘V.";
+        gLastDeliveryCopyFallback = YES;
+    } else {
+        gLastOutcomeDetail = @"Copy failed — could not write last transcript to clipboard.";
+        gLastDeliveryCopyFallback = NO;
+    }
+    tf_refresh_menu();
+    return ok;
 }
 
 #pragma mark - Global Hotkeys (Optional Carbon Toggle + Temporary Esc Cancel + Modifier Tap)
@@ -1152,7 +1204,8 @@ static void tf_fn_status_callback(void) {
     gHoldOwnedCapture = NO;
     gFnSessionSuppressesOverlay = NO;
     tf_cancel_pending_fn_hold();
-    tf_cancel_pending_paste_restore();
+    tf_restore_pending_paste_restore_on_quit();
+    gLastDeliveryCopyFallback = NO;
     tf_update_overlay_with_mode(TF_READY, @"", nil, TF_OVERLAY_SUPPRESSED, NULL);
     tf_unregister_all_hotkeys();
     tf_fn_tap_shutdown();
@@ -1191,18 +1244,7 @@ static void tf_fn_status_callback(void) {
 
 - (void)copyLastTranscript:(id)sender {
     (void)sender;
-    if (gLastTranscript.length == 0) {
-        return;
-    }
-    /* Isolate Copy Last from any pending auto-paste clipboard restore. */
-    tf_cancel_pending_paste_restore();
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    if (tf_write_string_to_pasteboard(pb, gLastTranscript, NO, NULL)) {
-        gLastOutcomeDetail = @"Copied last transcript to clipboard.";
-    } else {
-        gLastOutcomeDetail = @"Failed to copy last transcript to clipboard.";
-    }
-    tf_refresh_menu();
+    tf_copy_last_transcript();
 }
 
 - (void)openVocabulary:(id)sender {
@@ -1657,6 +1699,7 @@ void tf_deliver_transcript(void) {
     @autoreleasepool {
         TFCaptureContext *ctx = gReadyDelivery;
         gReadyDelivery = nil;
+        gLastDeliveryCopyFallback = NO;
 
         if (ctx == nil || ctx.pendingTranscript.length == 0) {
             gLastOutcomeDetail = @"No transcript available to deliver.";
@@ -1688,10 +1731,13 @@ void tf_deliver_transcript(void) {
         if (decision != TF_PASTE_PROCEED) {
             tf_cancel_pending_paste_restore();
             const char *msg = tf_auto_paste_fallback_message(decision, 0);
-            NSString *fallbackReason = [NSString stringWithUTF8String:msg] ?: @"Copied to clipboard.";
-            gLastOutcomeDetail = tf_write_string_to_pasteboard(pb, transcript, NO, NULL)
-                ? fallbackReason
-                : @"Failed to copy transcript to clipboard.";
+            NSString *fallbackReason = [NSString stringWithUTF8String:msg] ?: @"Copied — press ⌘V.";
+            if (tf_write_string_to_pasteboard(pb, transcript, NO, NULL)) {
+                gLastOutcomeDetail = fallbackReason;
+            } else {
+                gLastOutcomeDetail = @"Copy failed — could not write transcript to clipboard. Use Copy Last Transcript to retry.";
+            }
+            gLastDeliveryCopyFallback = YES;
             tf_refresh_menu();
             return;
         }
@@ -1710,8 +1756,9 @@ void tf_deliver_transcript(void) {
                 savedItems = tf_snapshot_pasteboard_items(pb, &snapshotComplete, &tooLarge);
                 if (tooLarge || !snapshotComplete) {
                     gLastOutcomeDetail = tooLarge
-                        ? @"Clipboard too large to preserve; use Copy Last Transcript."
-                        : @"Clipboard snapshot incomplete; preserved clipboard (use Copy Last Transcript).";
+                        ? @"Clipboard too large to preserve; nothing pasted — use Copy Last Transcript, then press ⌘V."
+                        : @"Clipboard snapshot incomplete; preserved clipboard — use Copy Last Transcript, then press ⌘V.";
+                    gLastDeliveryCopyFallback = YES;
                     tf_refresh_menu();
                     return;
                 }
@@ -1720,7 +1767,8 @@ void tf_deliver_transcript(void) {
 
         NSInteger ourChangeCount = 0;
         if (!tf_write_string_to_pasteboard(pb, transcript, canRestore, &ourChangeCount)) {
-            gLastOutcomeDetail = @"Failed to copy transcript to clipboard.";
+            gLastOutcomeDetail = @"Copy failed — could not write transcript to clipboard. Use Copy Last Transcript to retry.";
+            gLastDeliveryCopyFallback = YES;
             tf_refresh_menu();
             return;
         }
@@ -1735,10 +1783,11 @@ void tf_deliver_transcript(void) {
             }
             if (stillOurs) {
                 const char *msg = tf_auto_paste_fallback_message(prePostDecision, 1);
-                gLastOutcomeDetail = [NSString stringWithUTF8String:msg] ?: @"Copied to clipboard.";
+                gLastOutcomeDetail = [NSString stringWithUTF8String:msg] ?: @"Copied — press ⌘V.";
             } else {
-                gLastOutcomeDetail = @"Focus changed (kept newer clipboard; use Copy Last Transcript).";
+                gLastOutcomeDetail = @"Could not paste — clipboard changed; use Copy Last Transcript, then press ⌘V.";
             }
+            gLastDeliveryCopyFallback = YES;
             tf_refresh_menu();
             return;
         }
@@ -1753,8 +1802,9 @@ void tf_deliver_transcript(void) {
                 tf_write_string_to_pasteboard(pb, transcript, NO, NULL);
             }
             gLastOutcomeDetail = stillOurs
-                ? @"Copied to clipboard (could not post paste event)."
-                : @"Could not paste (kept newer clipboard; use Copy Last Transcript).";
+                ? @"Copied — press ⌘V (could not post paste event)."
+                : @"Could not paste — clipboard changed; use Copy Last Transcript, then press ⌘V.";
+            gLastDeliveryCopyFallback = YES;
             tf_refresh_menu();
             return;
         }
@@ -1776,6 +1826,7 @@ void tf_deliver_transcript(void) {
                 gPendingRestoreActive = NO;
                 gPendingRestoreItems = nil;
                 gPendingRestoreComplete = YES;
+                gPendingRestoreChangeCount = 0;
 
                 BOOL restored = tf_restore_pasteboard_if_unchanged(pb, ourChangeCount, itemsToRestore);
                 if (gStatus == TF_DONE) {

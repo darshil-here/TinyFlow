@@ -25,6 +25,8 @@ static NSString * const kTFPrefSetupCompleted               = @"com.tinyflow.set
 static NSString * const kTFTabDictation       = @"dictation";
 static NSString * const kTFTabVocabulary      = @"vocabulary";
 static NSString * const kTFTabAgents          = @"agents";
+static NSString * const kTFCopyFallbackPrefix = @"Copied — press ⌘V";
+static const NSTimeInterval kTFCopyFallbackOverlayDwell = 2.8;
 
 static NSString *tf_language_badge(NSString *code) {
     // The HUD shows the language while Settings spells out each script variant.
@@ -741,7 +743,12 @@ static NSView *tf_embed_scroll_view(NSView * _Nullable embedded, NSString *fallb
 
     NSString *title = tf_status_title(status);
     NSString *shown = detail;
-    if (shown.length == 0) {
+    BOOL copyFallback = (status == TF_DONE && [detail hasPrefix:kTFCopyFallbackPrefix]);
+    if (copyFallback) {
+        title = @"Copied";
+        NSString *suffix = [detail substringFromIndex:kTFCopyFallbackPrefix.length];
+        shown = [@"Press ⌘V" stringByAppendingString:suffix];
+    } else if (shown.length == 0) {
         if (status == TF_RECORDING) {
             uint32_t key = tf_setting_dictation_key();
             if (key != TF_DICTATION_KEY_OFF) {
@@ -789,7 +796,9 @@ static NSView *tf_embed_scroll_view(NSView * _Nullable embedded, NSString *fallb
         }
     }
 
-    NSTimeInterval delay = (status == TF_DONE) ? 1.2 : (status == TF_EMPTY) ? 1.4
+    NSTimeInterval delay = (status == TF_DONE)
+                         ? (copyFallback ? kTFCopyFallbackOverlayDwell : 1.2)
+                         : (status == TF_EMPTY) ? 1.4
                          : (status == TF_MICROPHONE_ERROR || status == TF_RECOGNITION_ERROR || status == TF_HOTKEY_ERROR) ? 2.8 : 0.0;
     if (delay > 0.0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1813,6 +1822,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 @property (nonatomic, strong) NSStackView *shortcutKeycaps;
 @property (nonatomic, strong) NSButton *toggleShortcutRecordButton;
 @property (nonatomic, strong) NSButton *toggleShortcutClearButton;
+@property (nonatomic, strong) NSButton *lastCopyButton;
 @property (nonatomic, strong) NSTextField *toggleShortcutFeedbackLabel;
 @property (nonatomic, strong) NSView *toggleShortcutFeedbackRow;
 @property (nonatomic, assign) BOOL recordingToggleShortcut;
@@ -1848,6 +1858,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)stopPermissionPolling;
 - (void)permissionPollTick;
 - (void)refreshDictationControls;
+- (void)copyLastTranscriptClicked:(id _Nullable)sender;
 - (void)setToggleShortcutFeedback:(NSString *)text color:(NSColor *)color;
 - (void)updateToggleShortcutDisplay;
 - (void)removeShortcutMonitor;
@@ -1998,12 +2009,21 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     self.toggleButton.bezelStyle = NSBezelStyleRounded;
     [self.toggleButton setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
 
+    self.lastCopyButton = [NSButton buttonWithTitle:@"Copy Last" target:self action:@selector(copyLastTranscriptClicked:)];
+    self.lastCopyButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.lastCopyButton.bezelStyle = NSBezelStyleRounded;
+    self.lastCopyButton.enabled = NO;
+    self.lastCopyButton.toolTip = @"Copy the last transcript to the clipboard.";
+    [self.lastCopyButton setAccessibilityLabel:@"Copy last transcript"];
+    [self.lastCopyButton setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
     _liveStatusLabel = tf_label(@"", [NSFont systemFontOfSize:11.5], [NSColor secondaryLabelColor]);
     _liveStatusLabel.alignment = NSTextAlignmentCenter;
     _liveStatusLabel.hidden = YES;
     [_liveStatusLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    NSStackView *dictationStack = tf_vstack(@[self.toggleButton, _liveStatusLabel], 5.0);
+    NSStackView *dictationButtons = tf_hstack(@[self.toggleButton, self.lastCopyButton], 8.0);
+    NSStackView *dictationStack = tf_vstack(@[dictationButtons, _liveStatusLabel], 5.0);
     dictationStack.alignment = NSLayoutAttributeCenterX;
     NSView *dictationRow = [[NSView alloc] initWithFrame:NSZeroRect];
     dictationRow.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2262,6 +2282,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         self.languageDownloadButton,
         self.microphonePopup,
         self.toggleButton,
+        self.lastCopyButton,
         self.dictationKeyPopup,
         self.doubleTapSwitch,
         self.toggleShortcutRecordButton,
@@ -2389,6 +2410,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         }
     }
     self.dictationKeyPopup.toolTip = self.dictationKeyPopup.titleOfSelectedItem;
+    self.lastCopyButton.enabled = tf_has_last_transcript();
     self.doubleTapSwitch.state = tf_setting_double_tap_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
     [self updateToggleShortcutDisplay];
     if (!self.recordingToggleShortcut) {
@@ -2679,6 +2701,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 }
 
 - (void)refreshLiveStatus {
+    self.lastCopyButton.enabled = tf_has_last_transcript();
     tf_style_toggle(self.toggleButton, gLastStatus);
     if (gLastStatus == TF_READY) {
         if (!self.showingTransientStatus) {
@@ -2715,6 +2738,21 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     self.liveStatusLabel.textColor = color;
     self.liveStatusLabel.toolTip = (text.length > 0) ? text : nil;
     self.liveStatusLabel.hidden = (text.length == 0);
+}
+
+- (void)copyLastTranscriptClicked:(id _Nullable)sender {
+    (void)sender;
+    if (!tf_has_last_transcript()) {
+        [self refreshDictationControls];
+        return;
+    }
+    BOOL ok = tf_copy_last_transcript();
+    [self refreshDictationControls];
+    if (ok) {
+        [self showTransientStatus:@"Copied — press ⌘V." color:[NSColor systemGreenColor]];
+    } else {
+        [self showTransientStatus:@"Copy failed — could not copy last transcript." color:[NSColor systemOrangeColor]];
+    }
 }
 
 - (void)showTransientStatus:(NSString *)text color:(NSColor *)color {

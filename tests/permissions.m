@@ -53,6 +53,9 @@ static BOOL gModelInstalled = NO;
 static BOOL gEnInstalled = YES;
 static NSUInteger gMigrateCalls = 0;
 static NSUInteger gInstallCalls = 0;
+static BOOL gTestHasLastTranscript = NO;
+static BOOL gTestCopyLastResult = YES;
+static NSUInteger gTestCopyLastCalls = 0;
 static NSString *gInstallCode = nil;
 static void (^gInstallProgress)(double) = nil;
 static void (^gInstallCompletion)(NSError *) = nil;
@@ -198,6 +201,11 @@ NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { r
 NSString *tf_bundle_version_label(void) { return @"0.2.0 (2)"; }
 NSString *tf_diagnostics_text(void) { return @"TinyFlow 0.2.0 (2)"; }
 BOOL tf_copy_diagnostics_text(void) { return YES; }
+BOOL tf_has_last_transcript(void) { return gTestHasLastTranscript; }
+BOOL tf_copy_last_transcript(void) {
+    gTestCopyLastCalls++;
+    return gTestHasLastTranscript && gTestCopyLastResult;
+}
 void tf_request_dictation_toggle(void) {}
 void tf_request_fn_access(void) { gRequestFnCalls++; }
 BOOL tf_fn_access_ready(void) { return gTestFnReady; }
@@ -286,6 +294,9 @@ static void reset_env(void) {
     gEnInstalled = YES;
     gMigrateCalls = 0;
     gInstallCalls = 0;
+    gTestHasLastTranscript = NO;
+    gTestCopyLastResult = YES;
+    gTestCopyLastCalls = 0;
     gInstallCode = nil;
     gInstallProgress = nil;
     gInstallCompletion = nil;
@@ -935,10 +946,26 @@ static void test_settings_redesign_states_menu_and_polling(void) {
           gSettings.moreButton.nextKeyView == gSettings.languagePopup,
           "Settings window must configure a closed key-view loop.");
 
-    // Idle state: no Ready copy, single centered Start Dictation button.
+    // Idle state: no Ready copy, Start Dictation with disabled Copy Last beside it.
     check([gSettings.toggleButton.title isEqualToString:@"Start Dictation"] && gSettings.toggleButton.enabled &&
           gSettings.liveStatusLabel.hidden,
           "Idle Settings dictation row must show Start Dictation with no idle status copy.");
+    check([gSettings.lastCopyButton.title isEqualToString:@"Copy Last"] &&
+          [gSettings.lastCopyButton.accessibilityLabel isEqualToString:@"Copy last transcript"] &&
+          !gSettings.lastCopyButton.enabled,
+          "Copy Last button must sit beside Start Dictation, be labelled, and stay disabled without a transcript.");
+
+    gTestHasLastTranscript = YES;
+    [gSettings refreshLiveStatus];
+    check(gSettings.lastCopyButton.enabled, "Copy Last must enable when a last transcript exists.");
+    [gSettings copyLastTranscriptClicked:nil];
+    check(gTestCopyLastCalls == 1 && !gSettings.liveStatusLabel.hidden &&
+          [gSettings.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V."],
+          "Copy Last button must copy the last transcript and show Copied — press ⌘V.");
+    gTestHasLastTranscript = NO;
+    gTestCopyLastCalls = 0;
+    [gSettings refreshDictationControls];
+    check(!gSettings.lastCopyButton.enabled, "Copy Last disables again when no transcript is cached.");
 
     // Listening / Transcribing / Error states (no duplicated error text).
     gLastStatus = TF_RECORDING;
@@ -961,6 +988,12 @@ static void test_settings_redesign_states_menu_and_polling(void) {
     check([gSettings.toggleButton.title isEqualToString:@"Start Dictation"] && gSettings.toggleButton.enabled &&
           [gSettings.liveStatusLabel.stringValue isEqualToString:@"Microphone disconnected"],
           "Error state shows detail once without repeating generic error title.");
+
+    gLastStatus = TF_DONE;
+    gLastDetail = @"Copied — press ⌘V (auto-paste is off).";
+    [gSettings refreshLiveStatus];
+    check([gSettings.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
+          "Settings live status must surface the copy-fallback Copied — press ⌘V message.");
 
     // Ellipsis menu items include guided setup, manual refresh, diagnostics, reveal, privacy panes, restart, About.
     NSMenu *more = [gSettings buildMoreMenu];

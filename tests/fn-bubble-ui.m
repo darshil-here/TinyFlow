@@ -98,6 +98,8 @@ static float test_level_provider(void) { return gTestAudioLevel; }
 NSString *tf_bundle_version_label(void) { return @"0.2.0 (2)"; }
 NSString *tf_diagnostics_text(void) { return @"TinyFlow 0.2.0 (2)"; }
 BOOL tf_copy_diagnostics_text(void) { return YES; }
+BOOL tf_has_last_transcript(void) { return NO; }
+BOOL tf_copy_last_transcript(void) { return NO; }
 void tf_request_dictation_toggle(void) {}
 void tf_request_fn_access(void) {}
 void tf_prompt_accessibility(void) {}
@@ -466,6 +468,37 @@ static void test_suppression_reduce_motion_and_standard_fallback(void) {
     [gOverlay hideImmediately];
 }
 
+static void test_copy_fallback_overlay_and_dwell(void) {
+    gTestReduceMotion = YES;
+    tf_update_overlay(TF_DONE, @"Copied — press ⌘V (auto-paste is off).", nil);
+    check(gOverlay != nil && gOverlay.panel.isVisible,
+          "Copy-fallback TF_DONE must show the standard status overlay.");
+    check([gOverlay.titleLabel.stringValue isEqualToString:@"Copied"],
+          "Copy-fallback overlay title must be Copied.");
+    check([gOverlay.detailLabel.stringValue isEqualToString:@"Press ⌘V (auto-paste is off)."],
+          "Copy-fallback overlay detail must lead with Press ⌘V and keep the reason.");
+    check(gLastStatus == TF_DONE &&
+          [gLastDetail isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
+          "Settings/menu shared state must keep the full Copied — press ⌘V message.");
+    pump_runloop(1.5);
+    check(gOverlay.panel.isVisible,
+          "Copy-fallback overlay must stay visible longer than the old 1.2s TF_DONE dwell.");
+    pump_runloop(1.5);
+    check(!gOverlay.panel.isVisible,
+          "Copy-fallback overlay must dismiss after its longer dwell (~2.8s).");
+
+    /* Successful paste TF_DONE keeps the short dwell and no Copied fallback title. */
+    tf_update_overlay(TF_DONE, @"Sent ⌘V to TextEdit (insertion unverified; clipboard restored).", nil);
+    check(gOverlay.panel.isVisible &&
+          [gOverlay.titleLabel.stringValue isEqualToString:@"Done"] &&
+          [gOverlay.detailLabel.stringValue containsString:@"Sent ⌘V"],
+          "Successful auto-paste completion must keep the standard Done overlay.");
+    pump_runloop(1.4);
+    check(!gOverlay.panel.isVisible,
+          "Successful auto-paste TF_DONE must keep the shorter 1.2s dwell.");
+    tf_update_overlay(TF_READY, @"", nil);
+}
+
 static void save_bubble_snapshot(NSString *outDir) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -569,6 +602,7 @@ int main(int argc, const char *argv[]) {
         }
 
         test_suppression_reduce_motion_and_standard_fallback();
+        test_copy_fallback_overlay_and_dwell();
         puts("Fn bubble UI, waveform, Reduce Motion, and audio level tests passed.");
     }
     return EXIT_SUCCESS;
