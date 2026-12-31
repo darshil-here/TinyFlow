@@ -386,6 +386,13 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -o "$tmp/settings-prefs"
 "$tmp/settings-prefs"
 
+echo "Running Cleanup text pipeline, toggle, Unicode, and formatting test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" "$root/tests/cleanup.m" "$root/native/shortcuts.m" \
+    -framework AppKit -framework Foundation -framework Carbon \
+    -o "$tmp/cleanup"
+"$tmp/cleanup"
+
 echo "Running settings shell, search, static English, dock icon, and page controls test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" "$root/tests/settings-shell.m" "$root/native/shortcuts.m" \
