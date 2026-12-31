@@ -210,6 +210,7 @@ typedef void (^TFUpdateCheckerBlock)(NSString *currentVersion,
     NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 420.0, 190.0)];
     [container addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
+        [container.widthAnchor constraintEqualToConstant:420.0],
         [card.topAnchor constraintEqualToAnchor:container.topAnchor constant:10.0],
         [card.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:10.0],
         [card.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-10.0],
@@ -229,8 +230,9 @@ typedef void (^TFUpdateCheckerBlock)(NSString *currentVersion,
                                                  target:self
                                                  action:@selector(showSoundPopover:)];
     self.soundSummaryButton.bezelStyle = NSBezelStyleRounded;
-    self.soundSummaryButton.image = tf_settings_symbol(@"chevron.up.chevron.down", 10.0, NSFontWeightSemibold, nil);
+    self.soundSummaryButton.image = tf_settings_symbol(@"chevron.right", 10.0, NSFontWeightSemibold, nil);
     self.soundSummaryButton.imagePosition = NSImageRight;
+    self.soundSummaryButton.imageHugsTitle = YES;
     self.soundSummaryButton.toolTip = @"Open sound settings";
     [self.soundSummaryButton setAccessibilityLabel:@"Sounds: Off"];
 }
@@ -272,6 +274,13 @@ typedef void (^TFUpdateCheckerBlock)(NSString *currentVersion,
         return;
     }
     [self refreshSoundControls];
+    NSView *root = self.soundPopoverController.view;
+    [root layoutSubtreeIfNeeded];
+    CGFloat height = ceil([root fittingSize].height);
+    if (height < 140.0) height = 190.0;
+    NSSize size = NSMakeSize(420.0, height);
+    self.soundPopover.contentSize = size;
+    self.soundPopoverController.preferredContentSize = size;
     [self.soundPopover showRelativeToRect:self.soundSummaryButton.bounds
                                    ofView:self.soundSummaryButton
                             preferredEdge:NSRectEdgeMaxY];
@@ -312,8 +321,8 @@ typedef void (^TFUpdateCheckerBlock)(NSString *currentVersion,
         [self setLaunchAtLoginFeedback:@"Approve TinyFlow in System Settings → General → Login Items."
                                  color:[NSColor systemOrangeColor]];
     } else if (status == SMAppServiceStatusNotFound) {
-        [self setLaunchAtLoginFeedback:@"Launch at Login is unavailable for this copy of TinyFlow."
-                                 color:[NSColor systemOrangeColor]];
+        [self setLaunchAtLoginFeedback:@"Move TinyFlow to Applications to use Launch at Login."
+                                 color:[NSColor secondaryLabelColor]];
     } else {
         [self setLaunchAtLoginFeedback:@"" color:[NSColor secondaryLabelColor]];
     }
@@ -355,7 +364,7 @@ typedef void (^TFUpdateCheckerBlock)(NSString *currentVersion,
         } else if (desired && status == SMAppServiceStatusRequiresApproval) {
             message = @"Approve TinyFlow in System Settings → General → Login Items.";
         } else if (desired && status == SMAppServiceStatusNotFound) {
-            message = @"Launch at Login is unavailable for this copy of TinyFlow.";
+            message = @"Move TinyFlow to Applications to use Launch at Login.";
         } else {
             message = [NSString stringWithFormat:@"Could not %@ Launch at Login. Try again.",
                        desired ? @"enable" : @"disable"];

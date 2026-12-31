@@ -376,8 +376,6 @@ void tf_update_overlay_with_mode(uint32_t status,
     if (mode == TF_OVERLAY_FN_BUBBLE) gSawFnBubbleDuringSession = YES;
     if (mode == TF_OVERLAY_STANDARD) gSawStandardOverlayDuringSession = YES;
 }
-NSView *tf_agent_settings_view(void) { return [NSView new]; }
-NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
 NSNotificationName const TFShowDockIconPreferenceDidChangeNotification = @"TFShowDockIconPreferenceDidChangeNotification";
 BOOL tf_setting_show_dock_icon(void) { return YES; }
 void tf_settings_migrate_preferences(void) {}

@@ -137,10 +137,6 @@ BOOL tf_auto_paste_ax_trusted(void);
 void tf_input_preferences_changed(void);
 void tf_relaunch_app(void);
 
-// Optional per-app context settings.
-NSView *tf_agent_settings_view(void);
-NSString *tf_agent_context(NSRunningApplication * _Nullable application);
-
 NS_ASSUME_NONNULL_END
 
 #endif

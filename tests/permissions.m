@@ -318,14 +318,12 @@ static void test_noop_activate(id self, SEL _cmd) {
 #import "../native/settings_prefs.m"
 #import "../native/history.m"
 #import "../native/settings_ui.m"
-#import "../native/agents.m"
 #import "../native/settings_general.m"
 #import "../native/settings_audio.m"
 #import "../native/settings_history.m"
 #import "../native/settings_cleanup.m"
 #import "../native/updates.m"
 #import "../native/settings_application.m"
-#import "../native/settings_integrations.m"
 #import "../native/settings.m"
 #import "../native/interface.m"
 #undef SMAppService
@@ -1085,11 +1083,11 @@ static void test_settings_redesign_states_menu_and_polling(void) {
 
     // Sidebar pages only for real features.
     NSArray<TFSettingPageController *> *pages = gSettings.pageControllers;
-    check(pages.count == 6, "Settings sidebar must have 6 pages.");
-    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application", @"Integrations"];
+    check(pages.count == 5, "Settings sidebar must have 5 pages.");
+    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application"];
     for (NSUInteger i = 0; i < pages.count; i++) {
         check([pages[i].title isEqualToString:titles[i]],
-              "Settings sidebar pages must be General, Audio, History, Cleanup, Application, Integrations.");
+              "Settings sidebar pages must be General, Audio, History, Cleanup, Application.");
         check(![pages[i].title isEqualToString:@"Vocabulary"],
               "Settings must not expose a Vocabulary page.");
     }

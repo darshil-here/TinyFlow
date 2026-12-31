@@ -17,7 +17,7 @@
  * - Cross-page search registry, grouped results, navigation/flash, clear
  * - Static English interface language row (no dropdown)
  * - Dock icon default/toggle, preference notification, activation policy helper
- * - Existing General/Audio/History/Cleanup/Application/Integrations controls
+ * - Existing General/Audio/History/Cleanup/Application controls
  * - Vocabulary absent from pages, search, and menus
  */
 
@@ -286,14 +286,12 @@ static void test_noop_activate(id self, SEL _cmd) {
 #import "../native/settings_prefs.m"
 #import "../native/history.m"
 #import "../native/settings_ui.m"
-#import "../native/agents.m"
 #import "../native/settings_general.m"
 #import "../native/settings_audio.m"
 #import "../native/settings_history.m"
 #import "../native/settings_cleanup.m"
 #import "../native/updates.m"
 #import "../native/settings_application.m"
-#import "../native/settings_integrations.m"
 #import "../native/settings.m"
 #import "../native/interface.m"
 #undef SMAppService
@@ -398,13 +396,13 @@ static void test_shell_pages_search_and_static_english(void) {
           "Settings window must be resizable with a reasonable minimum size.");
 
     NSArray<TFSettingPageController *> *pages = gSettings.pageControllers;
-    check(pages.count == 6, "Settings sidebar must have 6 pages.");
-    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application", @"Integrations"];
+    check(pages.count == 5, "Settings sidebar must have 5 pages.");
+    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application"];
     for (NSUInteger i = 0; i < pages.count; i++) {
         check([pages[i].title isEqualToString:titles[i]], "Sidebar pages must be in the expected order.");
         check(![pages[i].title isEqualToString:@"Vocabulary"], "Settings must not contain a Vocabulary page.");
     }
-    check(gSettings.pageTable.numberOfRows == 6, "Sidebar table must show all six pages.");
+    check(gSettings.pageTable.numberOfRows == 5, "Sidebar table must show all five pages.");
     check([gSettings.selectedPageId isEqualToString:@"general"], "General page must be selected by default.");
     check(gSettings.window.initialFirstResponder == gSettings.searchField &&
           gSettings.searchField.nextKeyView == gSettings.pageTable &&
@@ -441,7 +439,7 @@ static void test_shell_pages_search_and_static_english(void) {
     // Search across all pages with grouped results and navigation/flash.
     check(gSettings.registry.entries.count >= 20,
           "Search registry must contain rows from all settings pages.");
-    for (NSString *pageId in @[@"general", @"audio", @"history", @"cleanup", @"application", @"integrations"]) {
+    for (NSString *pageId in @[@"general", @"audio", @"history", @"cleanup", @"application"]) {
         check([[gSettings.registry entriesForPageId:pageId] count] > 0,
               "Every sidebar page must register searchable rows.");
     }
@@ -525,7 +523,6 @@ static void test_dock_icon_and_pages(void) {
     TFSettingsHistoryPage *history = (TFSettingsHistoryPage *)[gSettings pageWithId:@"history"];
     TFSettingsCleanupPage *cleanup = (TFSettingsCleanupPage *)[gSettings pageWithId:@"cleanup"];
     TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
-    TFSettingsIntegrationsPage *integrations = (TFSettingsIntegrationsPage *)[gSettings pageWithId:@"integrations"];
 
     // Dock icon default ON and live toggle.
     check(tf_setting_show_dock_icon() == YES, "Show Dock icon must default ON.");
@@ -841,11 +838,8 @@ static void test_dock_icon_and_pages(void) {
     check(gTestLaunchAtLoginRegisterCalls == 1 && tf_setting_launch_at_login() == YES,
           "Application Launch at Login must register and persist.");
 
-    // Integrations page embeds Coding & Agent Context.
-    check(integrations.agentsView != nil && integrations.agentsView.superview != nil,
-          "Integrations page must embed the Coding & Agent Context view.");
-    TFSettingSearchEntry *agentEntry = find_entry(gSettings.registry, @"integrations", @"Coding & Agent Context");
-    check(agentEntry != nil, "Integrations context row must be searchable.");
+    check([gSettings pageWithId:@"integrations"] == nil,
+          "Settings must not expose an Integrations page.");
 }
 
 static void test_update_check_ui(void) {
@@ -1118,6 +1112,42 @@ static void test_history_page_ui(void) {
           "Cleared history must return to the empty state.");
 }
 
+
+static void test_layout_hugs_content_and_popover_sizes(void) {
+    reset_env();
+    tf_show_settings();
+    NSRect frame = gSettings.window.frame;
+    frame.size = NSMakeSize(900.0, 640.0);
+    [gSettings.window setFrame:frame display:NO];
+    for (NSString *pageId in @[@"general", @"audio", @"history", @"cleanup", @"application"]) {
+        [gSettings selectPageWithId:pageId];
+        [gSettings.window.contentView layoutSubtreeIfNeeded];
+        TFSettingPageController *page = [gSettings pageWithId:pageId];
+        NSSize fit = [page.view fittingSize];
+        if ([pageId isEqualToString:@"general"]) {
+            check(fit.height > 500.0 && fit.height < 800.0,
+                  "General page must hug its cards instead of stretching to the window.");
+        } else if ([pageId isEqualToString:@"audio"]) {
+            check(fit.height > 200.0 && fit.height < 380.0,
+                  "Audio page must hug its cards instead of leaving a large empty gap.");
+        } else if ([pageId isEqualToString:@"history"]) {
+            check(fit.height > 60.0 && fit.height < 220.0,
+                  "History empty state must hug its toolbar and empty card.");
+        } else if ([pageId isEqualToString:@"cleanup"]) {
+            check(fit.height > 100.0 && fit.height < 300.0,
+                  "Cleanup page must hug its cards instead of stretching.");
+        } else if ([pageId isEqualToString:@"application"]) {
+            check(fit.height > 300.0 && fit.height < 540.0,
+                  "Application page must hug its cards instead of stretching.");
+        }
+    }
+    TFSettingsHistoryPage *history = (TFSettingsHistoryPage *)[gSettings pageWithId:@"history"];
+    [history updateRetentionPopoverSize];
+    NSSize popoverSize = history.retentionPopover.contentSize;
+    check(popoverSize.width == 440.0 && popoverSize.height >= 180.0 && popoverSize.height <= 420.0,
+          "History Retention popover must size itself to fit its wrapped rows and status.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1137,6 +1167,7 @@ int main(void) {
         tf_history_set_storage_directory([NSURL fileURLWithPath:historyRoot isDirectory:YES]);
         test_shell_pages_search_and_static_english();
         test_dock_icon_and_pages();
+        test_layout_hugs_content_and_popover_sizes();
         test_update_check_ui();
         test_history_page_ui();
         tf_history_set_storage_directory(nil);

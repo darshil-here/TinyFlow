@@ -276,6 +276,7 @@ NSStackView *tf_settings_hstack(NSArray<NSView *> *views, CGFloat spacing) {
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     stack.alignment = NSLayoutAttributeCenterY;
+    stack.distribution = NSStackViewDistributionFill;
     stack.spacing = spacing;
     return stack;
 }
@@ -285,7 +286,9 @@ NSStackView *tf_settings_vstack(NSArray<NSView *> *views, CGFloat spacing) {
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
+    stack.distribution = NSStackViewDistributionFill;
     stack.spacing = spacing;
+    [stack setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationVertical];
     return stack;
 }
 
@@ -314,7 +317,9 @@ NSView *tf_settings_card(NSArray<NSView *> *rows) {
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
+    stack.distribution = NSStackViewDistributionFill;
     stack.spacing = 0.0;
+    [stack setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationVertical];
     for (NSUInteger i = 0; i < rows.count; i++) {
         if (i > 0) {
             NSView *divider = tf_settings_divider_row();
@@ -327,6 +332,7 @@ NSView *tf_settings_card(NSArray<NSView *> *rows) {
         [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     }
     [box addSubview:stack];
+    [box setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationVertical];
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:box.topAnchor],
         [stack.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
@@ -340,6 +346,7 @@ NSView *tf_settings_card_custom(NSView *content) {
     TFSettingCardView *box = [[TFSettingCardView alloc] initWithFrame:NSZeroRect];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [box addSubview:content];
+    [box setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationVertical];
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:box.topAnchor],
         [content.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
@@ -349,10 +356,42 @@ NSView *tf_settings_card_custom(NSView *content) {
     return box;
 }
 
-NSView *tf_settings_row(NSString *title, NSString *subtitle, NSString * _Nullable symbolName, NSView * _Nullable trailing) {
+static NSView *tf_settings_row_content(NSView *leading, NSView * _Nullable trailing, CGFloat minHeight, CGFloat verticalPad) {
     NSView *row = [[NSView alloc] initWithFrame:NSZeroRect];
     row.translatesAutoresizingMaskIntoConstraints = NO;
 
+    leading.translatesAutoresizingMaskIntoConstraints = NO;
+    [leading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [leading setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSMutableArray<NSView *> *parts = [NSMutableArray arrayWithObject:leading];
+    if (trailing != nil) {
+        trailing.translatesAutoresizingMaskIntoConstraints = NO;
+        [trailing setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [trailing setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [parts addObject:trailing];
+    }
+    NSStackView *content = tf_settings_hstack(parts, 12.0);
+    content.alignment = NSLayoutAttributeCenterY;
+    content.distribution = NSStackViewDistributionFill;
+    [content setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [row addSubview:content];
+
+    NSLayoutConstraint *hug = [row.heightAnchor constraintEqualToAnchor:content.heightAnchor constant:verticalPad * 2.0];
+    hug.priority = NSLayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.heightAnchor constraintGreaterThanOrEqualToConstant:minHeight],
+        hug,
+        [content.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14.0],
+        [content.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14.0],
+        [content.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [content.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:verticalPad],
+        [row.bottomAnchor constraintGreaterThanOrEqualToAnchor:content.bottomAnchor constant:verticalPad],
+    ]];
+    return row;
+}
+
+NSView *tf_settings_row(NSString *title, NSString *subtitle, NSString * _Nullable symbolName, NSView * _Nullable trailing) {
     NSMutableArray<NSView *> *leadingParts = [NSMutableArray array];
     if (symbolName.length > 0) {
         NSImageView *icon = [[NSImageView alloc] initWithFrame:NSZeroRect];
@@ -363,80 +402,49 @@ NSView *tf_settings_row(NSString *title, NSString *subtitle, NSString * _Nullabl
         [icon.widthAnchor constraintEqualToConstant:20.0].active = YES;
         [icon.heightAnchor constraintEqualToConstant:20.0].active = YES;
         [icon setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [icon setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
         [leadingParts addObject:icon];
     }
 
     NSTextField *titleLabel = tf_settings_label(title, [NSFont systemFontOfSize:13.0], [NSColor labelColor]);
+    titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [titleLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [titleLabel setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSMutableArray<NSView *> *textParts = [NSMutableArray arrayWithObject:titleLabel];
     if (subtitle.length > 0) {
-        NSTextField *subtitleLabel = tf_settings_label(subtitle,
-                                                        [NSFont systemFontOfSize:[NSFont smallSystemFontSize]],
-                                                        [NSColor secondaryLabelColor]);
+        NSTextField *subtitleLabel = [NSTextField wrappingLabelWithString:subtitle];
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        subtitleLabel.font = [NSFont systemFontOfSize:[NSFont smallSystemFontSize]];
+        subtitleLabel.textColor = [NSColor secondaryLabelColor];
+        subtitleLabel.maximumNumberOfLines = 2;
+        subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        subtitleLabel.cell.wraps = YES;
+        subtitleLabel.cell.usesSingleLineMode = NO;
         subtitleLabel.toolTip = subtitle;
         [subtitleLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [subtitleLabel setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         [textParts addObject:subtitleLabel];
     }
     NSStackView *textStack = tf_settings_vstack(textParts, 2.0);
     textStack.alignment = NSLayoutAttributeLeading;
+    textStack.distribution = NSStackViewDistributionFill;
+    [textStack setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [textStack setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    for (NSView *part in textParts) {
+        [part.widthAnchor constraintLessThanOrEqualToAnchor:textStack.widthAnchor].active = YES;
+    }
     [leadingParts addObject:textStack];
     NSStackView *leading = tf_settings_hstack(leadingParts, 10.0);
     leading.alignment = NSLayoutAttributeCenterY;
-    [row addSubview:leading];
+    leading.distribution = NSStackViewDistributionFill;
+    [leading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [leading setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
-        [row.heightAnchor constraintGreaterThanOrEqualToConstant:44.0],
-        [leading.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14.0],
-        [leading.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [leading.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:8.0],
-        [row.bottomAnchor constraintGreaterThanOrEqualToAnchor:leading.bottomAnchor constant:8.0],
-    ]];
-    if (trailing != nil) {
-        trailing.translatesAutoresizingMaskIntoConstraints = NO;
-        [trailing setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [trailing setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [row addSubview:trailing];
-        [constraints addObjectsFromArray:@[
-            [trailing.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14.0],
-            [trailing.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [trailing.leadingAnchor constraintGreaterThanOrEqualToAnchor:leading.trailingAnchor constant:12.0],
-            [trailing.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:8.0],
-            [row.bottomAnchor constraintGreaterThanOrEqualToAnchor:trailing.bottomAnchor constant:8.0],
-        ]];
-    } else {
-        [constraints addObject:[leading.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-14.0]];
-    }
-    [NSLayoutConstraint activateConstraints:constraints];
-    return row;
+    return tf_settings_row_content(leading, trailing, 44.0, 8.0);
 }
 
 NSView *tf_settings_row_custom(NSView *leading, NSView * _Nullable trailing, CGFloat minHeight) {
-    NSView *row = [[NSView alloc] initWithFrame:NSZeroRect];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    leading.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:leading];
-    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
-        [row.heightAnchor constraintGreaterThanOrEqualToConstant:minHeight],
-        [leading.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14.0],
-        [leading.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [leading.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:7.0],
-        [row.bottomAnchor constraintGreaterThanOrEqualToAnchor:leading.bottomAnchor constant:7.0],
-    ]];
-    if (trailing != nil) {
-        trailing.translatesAutoresizingMaskIntoConstraints = NO;
-        [row addSubview:trailing];
-        [constraints addObjectsFromArray:@[
-            [trailing.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14.0],
-            [trailing.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [trailing.leadingAnchor constraintGreaterThanOrEqualToAnchor:leading.trailingAnchor constant:12.0],
-            [trailing.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:6.0],
-            [row.bottomAnchor constraintGreaterThanOrEqualToAnchor:trailing.bottomAnchor constant:6.0],
-        ]];
-    } else {
-        [constraints addObject:[leading.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-14.0]];
-    }
-    [NSLayoutConstraint activateConstraints:constraints];
-    return row;
+    return tf_settings_row_content(leading, trailing, minHeight, 7.0);
 }
 
 void tf_settings_register_row(TFSettingSearchRegistry *registry,

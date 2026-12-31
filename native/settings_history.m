@@ -40,6 +40,8 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
 @property (nonatomic, strong) NSScrollView *historyScrollView;
 @property (nonatomic, strong) NSButton *retentionButton;
 @property (nonatomic, strong) NSPopover *retentionPopover;
+@property (nonatomic, strong) NSView *retentionPopoverRoot;
+@property (nonatomic, strong) NSStackView *retentionPopoverStack;
 @property (nonatomic, strong) NSPopUpButton *retentionPopup;
 @property (nonatomic, strong) NSSwitch *keepRecordingsSwitch;
 @property (nonatomic, strong) NSButton *clearButton;
@@ -67,6 +69,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
 @property (nonatomic, copy, nullable) NSString *transcribingEntryId;
 @property (nonatomic, strong, nullable) id historyObserver;
 @property (nonatomic, assign) BOOL updatingTableSelection;
+- (void)updateRetentionPopoverSize;
 @end
 
 @implementation TFSettingsHistoryPage
@@ -247,21 +250,36 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     for (NSView *view in popoverStack.arrangedSubviews) {
         [view.widthAnchor constraintEqualToAnchor:popoverStack.widthAnchor].active = YES;
     }
-    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 420.0, 240.0)];
+    self.retentionPopoverStack = popoverStack;
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 440.0, 220.0)];
+    root.autoresizingMask = NSViewNotSizable;
     [root addSubview:popoverStack];
     [NSLayoutConstraint activateConstraints:@[
+        [root.widthAnchor constraintEqualToConstant:440.0],
         [popoverStack.topAnchor constraintEqualToAnchor:root.topAnchor constant:14.0],
         [popoverStack.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:14.0],
         [popoverStack.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-14.0],
-        [popoverStack.bottomAnchor constraintLessThanOrEqualToAnchor:root.bottomAnchor constant:-14.0],
+        [popoverStack.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-14.0],
     ]];
+    self.retentionPopoverRoot = root;
     NSViewController *controller = [[NSViewController alloc] init];
     controller.view = root;
 
     self.retentionPopover = [[NSPopover alloc] init];
     self.retentionPopover.behavior = NSPopoverBehaviorTransient;
     self.retentionPopover.contentViewController = controller;
-    self.retentionPopover.contentSize = NSMakeSize(420.0, 250.0);
+    self.retentionPopover.contentSize = NSMakeSize(440.0, 220.0);
+}
+
+- (void)updateRetentionPopoverSize {
+    if (self.retentionPopoverRoot == nil || self.retentionPopoverStack == nil) return;
+    [self.retentionPopoverRoot layoutSubtreeIfNeeded];
+    CGFloat height = ceil([self.retentionPopoverStack fittingSize].height) + 28.0;
+    height = MAX(120.0, height);
+    NSSize size = NSMakeSize(440.0, height);
+    self.retentionPopoverRoot.frame = NSMakeRect(0.0, 0.0, size.width, size.height);
+    self.retentionPopover.contentSize = size;
+    self.retentionPopover.contentViewController.preferredContentSize = size;
 }
 
 - (void)buildHistoryListAndDetail {
@@ -412,6 +430,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         return;
     }
     [self refreshPage];
+    [self updateRetentionPopoverSize];
     [self.retentionPopover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMaxY];
 }
 
@@ -646,6 +665,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         self.clearStatusLabel.hidden = NO;
     }
     [self refreshPage];
+    [self updateRetentionPopoverSize];
 }
 
 - (void)keepRecordingsToggled:(NSSwitch *)sender {
@@ -656,6 +676,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         : @"Keep recordings is off. Saved recordings were deleted.";
     self.clearStatusLabel.hidden = NO;
     [self refreshPage];
+    [self updateRetentionPopoverSize];
 }
 
 - (void)clearHistoryClicked:(id _Nullable)sender {
@@ -664,11 +685,13 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         self.confirmClearView.hidden = YES;
         self.clearStatusLabel.stringValue = @"No history to clear.";
         self.clearStatusLabel.hidden = NO;
+        [self updateRetentionPopoverSize];
         return;
     }
     self.confirmClearView.hidden = NO;
     self.clearStatusLabel.stringValue = @"Confirm clearing all history below.";
     self.clearStatusLabel.hidden = NO;
+    [self updateRetentionPopoverSize];
 }
 
 - (void)confirmClearClicked:(id _Nullable)sender {
@@ -679,6 +702,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     self.clearStatusLabel.stringValue = @"History cleared.";
     self.clearStatusLabel.hidden = NO;
     [self refreshPage];
+    [self updateRetentionPopoverSize];
 }
 
 - (void)cancelClearClicked:(id _Nullable)sender {
@@ -686,6 +710,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     self.confirmClearView.hidden = YES;
     self.clearStatusLabel.stringValue = @"Clear canceled.";
     self.clearStatusLabel.hidden = NO;
+    [self updateRetentionPopoverSize];
 }
 
 - (TFHistoryEntry * _Nullable)selectedEntry {

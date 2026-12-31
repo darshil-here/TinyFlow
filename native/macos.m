@@ -1388,8 +1388,6 @@ static TFCaptureContext *tf_build_capture_context(uint64_t generation) {
     NSString *deviceUID = tf_setting_microphone_uid();
     ctx.deviceUID = deviceUID ?: @"";
 
-    ctx.context = tf_agent_context(ctx.targetApp);
-
     ctx.practiceReceiver = tf_capture_practice_receiver();
     return ctx;
 }

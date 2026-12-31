@@ -166,7 +166,6 @@ static TFSettingsController *gSettings = nil;
         tf_settings_history_page(_registry),
         tf_settings_cleanup_page(_registry),
         tf_settings_application_page(_registry),
-        tf_settings_integrations_page(_registry),
     ];
     for (TFSettingPageController *page in _pageControllers) {
         _pageById[page.pageId] = page;

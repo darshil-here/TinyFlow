@@ -168,6 +168,18 @@ if grep -R -n -E 'tf_show_vocabulary|tf_vocabulary_settings_view|tf_vocabulary_c
     exit 1
 fi
 
+echo "Checking Integrations removal..."
+if [[ -e "$root/native/agents.m" || -e "$root/native/settings_integrations.m" ]]; then
+    echo "FAIL: removed Integrations source files must not exist." >&2
+    exit 1
+fi
+if grep -R -n -E 'tf_agent_context|tf_agent_settings_view|tf_settings_integrations_page|Coding & Agent Context' \
+    "$root/native" "$root/include" "$root/tests" \
+    --include='*.m' --include='*.h' --include='*.c' 2>/dev/null; then
+    echo "FAIL: dead Integrations references remain in source or tests." >&2
+    exit 1
+fi
+
 model="${TINYFLOW_TEST_MODEL:-$root/.build/tinyasr/en.bin}"
 if [[ ! -s "$model" ]]; then
     echo "FAIL: cached test model not found: $model (run scripts/fetch-tinyasr.sh .build/tinyasr)" >&2
