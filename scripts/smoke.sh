@@ -127,8 +127,8 @@ done
 echo "  bundled menu bar icon validated: TinyFlowMenuBarIcon.png (22x22) & @2x (44x44)"
 
 for required in \
-    "$resources/en.bin" \
     "$resources/silero_vad.onnx" \
+    "$resources/TinyASR-languages.json" \
     "$resources/LICENSE" \
     "$resources/NOTICE" \
     "$resources/licenses/Blood.txt" \
@@ -144,6 +144,16 @@ do
         exit 1
     fi
 done
+if [[ -e "$resources/en.bin" || -L "$resources/en.bin" ]]; then
+    echo "FAIL: TinyASR model en.bin must not be bundled in the app." >&2
+    exit 1
+fi
+
+model="${TINYFLOW_TEST_MODEL:-$root/.build/tinyasr/en.bin}"
+if [[ ! -s "$model" ]]; then
+    echo "FAIL: cached test model not found: $model (run scripts/fetch-tinyasr.sh .build/tinyasr)" >&2
+    exit 1
+fi
 
 echo "Generating synthetic speech WAV via say + afconvert..."
 say -o "$tmp/speech.aiff" "Hello, this is a quick dictation smoke test."
@@ -166,8 +176,13 @@ echo "Generating 1s silence WAV (16 kHz mono 16-bit PCM)..."
     print "\0" x $data_size;
 ' > "$tmp/silence.wav"
 
-echo "Running CLI transcription on synthetic speech..."
-speech_out="$("$bin" --transcribe "$tmp/speech.wav")"
+if ! "$bin" --help | grep -q -- '--model'; then
+    echo "FAIL: --help must document the optional --model flag." >&2
+    exit 1
+fi
+
+echo "Running CLI transcription on synthetic speech using cached model..."
+speech_out="$("$bin" --transcribe "$tmp/speech.wav" --model "$model")"
 echo "  speech output: $speech_out"
 if [[ -z "$speech_out" ]]; then
     echo "FAIL: expected non-empty transcript for synthetic speech." >&2
@@ -179,22 +194,44 @@ if [[ "$speech_lc" != *hello* ]] || { [[ "$speech_lc" != *smoke* ]] && [[ "$spee
     exit 1
 fi
 
-echo "Running CLI transcription on silence..."
-silence_out="$("$bin" --transcribe "$tmp/silence.wav")"
+echo "Running CLI transcription on silence using cached model..."
+silence_out="$("$bin" --transcribe "$tmp/silence.wav" --model "$model")"
 if [[ -n "$silence_out" ]]; then
     echo "FAIL: expected empty output for silence, got: $silence_out" >&2
     exit 1
 fi
 
+echo "Running CLI transcription using installed model resolution..."
+fake_home="$tmp/home"
+installed_dir="$fake_home/Library/Application Support/TinyFlow/Models"
+mkdir -p "$installed_dir"
+cp "$model" "$installed_dir/en-ru-uk-5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53.tzf"
+installed_out="$(CFFIXED_USER_HOME="$fake_home" "$bin" --transcribe "$tmp/speech.wav")"
+installed_lc="$(printf '%s' "$installed_out" | tr '[:upper:]' '[:lower:]')"
+if [[ "$installed_lc" != *hello* ]] || { [[ "$installed_lc" != *smoke* ]] && [[ "$installed_lc" != *test* ]]; }; then
+    echo "FAIL: default installed-model CLI transcript unexpected: $installed_out" >&2
+    exit 1
+fi
+
 echo "Checking missing-WAV error handling..."
-if "$bin" --transcribe "$tmp/does-not-exist.wav" >/dev/null 2>&1; then
+if "$bin" --transcribe "$tmp/does-not-exist.wav" --model "$model" >/dev/null 2>&1; then
     echo "FAIL: expected non-zero exit for missing WAV file." >&2
+    exit 1
+fi
+
+echo "Checking missing-model error handling..."
+if "$bin" --transcribe "$tmp/speech.wav" --model "$tmp/does-not-exist.bin" >/dev/null 2>&1; then
+    echo "FAIL: expected non-zero exit for missing model file." >&2
     exit 1
 fi
 
 echo "Checking CLI usage error handling..."
 if "$bin" --transcribe >/dev/null 2>&1; then
     echo "FAIL: expected non-zero exit for missing --transcribe path." >&2
+    exit 1
+fi
+if "$bin" --transcribe "$tmp/speech.wav" --model >/dev/null 2>&1; then
+    echo "FAIL: expected non-zero exit for missing --model value." >&2
     exit 1
 fi
 
@@ -259,6 +296,30 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -framework AppKit -framework AVFoundation -framework ApplicationServices \
     -framework Carbon -framework Foundation -o "$tmp/fn-bubble-lifecycle"
 "$tmp/fn-bubble-lifecycle"
+
+echo "Running model catalog, migration, preservation, and offline path test..."
+mkdir -p "$tmp/ModelTests.app/Contents/MacOS" "$tmp/ModelTests.app/Contents/Resources"
+cp "$root/resources/TinyASR-languages.json" "$tmp/ModelTests.app/Contents/Resources/"
+cat > "$tmp/ModelTests.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>ModelTests</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.darshil-here.TinyFlow.ModelTests</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+</dict>
+</plist>
+PLIST
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" \
+    "$root/tests/models.m" "$root/native/models.m" \
+    -framework Foundation -framework AVFoundation -lz \
+    -o "$tmp/ModelTests.app/Contents/MacOS/ModelTests"
+TINYFLOW_TEST_MODEL="$model" "$tmp/ModelTests.app/Contents/MacOS/ModelTests"
 
 sums="$(dirname "$app")/SHA256SUMS-$version.txt"
 if [[ -f "$sums" ]]; then

@@ -13,7 +13,9 @@ static const size_t kCliTranscriptCapacity = 256u * 1024u;
 static void print_usage(FILE *stream, const char *prog) {
     fprintf(stream, "Usage:\n  %s                    Launch the TinyFlow menu-bar app\n", prog);
     fprintf(stream, "  %s --version          Print version, build number, bundle identifier, and executable path\n", prog);
-    fprintf(stream, "  %s --transcribe <wav> Transcribe a 16 kHz mono 16-bit PCM WAV using bundled models\n", prog);
+    fprintf(stream, "  %s --transcribe <wav> [--model <path>]\n", prog);
+    fprintf(stream, "                        Transcribe a 16 kHz mono 16-bit PCM WAV using an installed\n");
+    fprintf(stream, "                        speech model or the model at <path>\n");
 }
 
 static int resolve_executable_path(char *out, size_t out_cap) {
@@ -84,37 +86,10 @@ static int print_version(void) {
     return EXIT_SUCCESS;
 }
 
-static int resolve_bundled_model_path(char *out, size_t out_cap) {
-    char resolved[PATH_MAX];
-    if (resolve_executable_path(resolved, sizeof(resolved)) != 0) {
-        return -1;
-    }
-
-    /* Strip executable name (<bundle>/Contents/MacOS/TinyFlow -> <bundle>/Contents/MacOS). */
-    char *slash = strrchr(resolved, '/');
-    if (slash == NULL) {
-        return -1;
-    }
-    *slash = '\0';
-
-    /* Strip MacOS directory (<bundle>/Contents/MacOS -> <bundle>/Contents). */
-    slash = strrchr(resolved, '/');
-    if (slash == NULL) {
-        return -1;
-    }
-    *slash = '\0';
-
-    int written = snprintf(out, out_cap, "%s/Resources/en.bin", resolved);
-    if (written < 0 || (size_t)written >= out_cap) {
-        return -1;
-    }
-    return 0;
-}
-
 static const char *asr_error_hint(int32_t code) {
     switch (code) {
         case -1: return "invalid argument";
-        case -2: return "missing bundled en.bin or silero_vad.onnx";
+        case -2: return "missing speech model or silero_vad.onnx";
         case -3: return "model load failed";
         case -4: return "WAV file missing or unreadable";
         case -5: return "unsupported WAV format (requires 16 kHz mono signed 16-bit PCM)";
@@ -125,10 +100,17 @@ static const char *asr_error_hint(int32_t code) {
     }
 }
 
-static int run_cli_transcribe(const char *wav_path) {
+static int run_cli_transcribe(const char *wav_path, const char *model_override) {
     char model_path[PATH_MAX];
-    if (resolve_bundled_model_path(model_path, sizeof(model_path)) != 0) {
-        fputs("TinyFlow could not locate bundled Contents/Resources/en.bin.\n", stderr);
+    if (model_override != NULL && model_override[0] != '\0') {
+        int written = snprintf(model_path, sizeof(model_path), "%s", model_override);
+        if (written < 0 || (size_t)written >= sizeof(model_path)) {
+            fputs("TinyFlow model path is too long.\n", stderr);
+            return EXIT_FAILURE;
+        }
+    } else if (tf_model_copy_installed_path("en", model_path, sizeof(model_path)) != 0) {
+        fputs("TinyFlow could not locate an installed speech model. "
+              "Download one in TinyFlow Setup or pass --model <path>.\n", stderr);
         return EXIT_FAILURE;
     }
 
@@ -176,11 +158,27 @@ int main(int argc, char **argv) {
     }
 
     if (argc >= 2 && strcmp(argv[1], "--transcribe") == 0) {
-        if (argc != 3 || argv[2][0] == '\0') {
+        const char *wav_path = NULL;
+        const char *model_path = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--model") == 0) {
+                if (model_path != NULL || i + 1 >= argc || argv[i + 1][0] == '\0') {
+                    print_usage(stderr, argv[0]);
+                    return 2;
+                }
+                model_path = argv[++i];
+            } else if (wav_path == NULL && argv[i][0] != '\0') {
+                wav_path = argv[i];
+            } else {
+                print_usage(stderr, argv[0]);
+                return 2;
+            }
+        }
+        if (wav_path == NULL) {
             print_usage(stderr, argv[0]);
             return 2;
         }
-        return run_cli_transcribe(argv[2]);
+        return run_cli_transcribe(wav_path, model_path);
     }
 
     if (blood_thread_enter() != 0) {

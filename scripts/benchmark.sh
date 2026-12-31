@@ -120,7 +120,7 @@ else
     size_row "TinyFlow-0.2.0-macos-arm64.zip" "$root/dist/TinyFlow-0.2.0-macos-arm64.zip"
     size_row "TinyFlow-0.2.0-macos-arm64.dmg" "$root/dist/TinyFlow-0.2.0-macos-arm64.dmg"
     size_row "TinyFlow.icns" "$app/Contents/Resources/TinyFlow.icns"
-    size_row "en.bin" "$app/Contents/Resources/en.bin"
+    size_row "en.bin (build cache, not bundled)" "$root/.build/tinyasr/en.bin"
     size_row "silero_vad.onnx" "$app/Contents/Resources/silero_vad.onnx"
     size_row "TinyFlow binary" "$app/Contents/MacOS/TinyFlow"
 fi
@@ -148,6 +148,7 @@ if [[ ! -x "$bin" ]]; then
 fi
 
 section "Cold CLI transcription (fresh process per run)"
+model="$root/.build/tinyasr/en.bin"
 cold_tsv="$tmp/cold_cli.tsv"
 : > "$cold_tsv"
 rss_tsv="$tmp/rss.tsv"
@@ -157,11 +158,11 @@ for ((i = 0; i < max_phrases; i++)); do
     transcript="$tmp/cli_transcript_$i.txt"
     # High-resolution wall time around fork/exec + process exit.
     perl -MTime::HiRes=time -e '
-        my ($fixture, $runs, $bin, $wav, $outpath, $tsv) = @ARGV;
+        my ($fixture, $runs, $bin, $wav, $model, $outpath, $tsv) = @ARGV;
         open(my $tsv_fh, ">>", $tsv) or die $!;
         for my $r (1 .. $runs) {
             my $t0 = time;
-            open(my $fh, "-|", $bin, "--transcribe", $wav) or die $!;
+            open(my $fh, "-|", $bin, "--transcribe", $wav, "--model", $model) or die $!;
             local $/;
             my $out = <$fh>;
             close $fh;
@@ -176,10 +177,10 @@ for ((i = 0; i < max_phrases; i++)); do
             printf $tsv_fh "%d\t%d\t%.6f\n", $fixture, $r, $dt;
         }
         close $tsv_fh;
-    ' "$i" "$runs" "$bin" "$wav" "$transcript" "$cold_tsv"
+    ' "$i" "$runs" "$bin" "$wav" "$model" "$transcript" "$cold_tsv"
     # Peak RSS via /usr/bin/time -l for one cold run.
     rss_log="$tmp/rss_$i.log"
-    /usr/bin/time -l "$bin" --transcribe "$wav" >/dev/null 2>"$rss_log"
+    /usr/bin/time -l "$bin" --transcribe "$wav" --model "$model" >/dev/null 2>"$rss_log"
     rss_bytes="$(awk '/maximum resident set size/{print $1}' "$rss_log" | tail -n 1)"
     printf '%d\t%s\n' "$i" "${rss_bytes:-0}" >> "$rss_tsv"
     printf 'fixture %d transcript: %s\n' "$i" "$(tr '\n' ' ' < "$transcript" | sed 's/[[:space:]]*$//')"
@@ -318,7 +319,6 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc \
 
 warm_tsv="$tmp/warm.tsv"
 : > "$warm_tsv"
-model="$app/Contents/Resources/en.bin"
 for ((i = 0; i < max_phrases; i++)); do
     wav="$tmp/fixture_$i.wav"
     warm_transcript="$tmp/warm_transcript_$i.txt"

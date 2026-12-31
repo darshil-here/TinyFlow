@@ -93,4 +93,8 @@ void tf_fn_tap_shutdown(void);
 int32_t tf_asr_transcribe(const char *model_path, const char *wav_path,
                           uint8_t *out, size_t capacity);
 
+/* Copies the installed model path for a language (NULL/empty uses "en").
+ * Returns 0 on success, -1 when the model is not installed or the buffer is too small. */
+int tf_model_copy_installed_path(const char *language, char *out, size_t out_cap);
+
 #endif

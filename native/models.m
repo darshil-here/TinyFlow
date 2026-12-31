@@ -35,7 +35,12 @@ static NSDictionary<NSString *, NSDictionary *> *tf_model_language_index(void) {
             for (NSString *code in languages) {
                 entries[tf_model_language_key(code)] = @{
                     @"pack": pack,
-                    @"language": @{@"code": code, @"name": languages[code], @"bytes": pack[@"bytes"]},
+                    @"language": @{
+                        @"code": code,
+                        @"name": languages[code],
+                        @"bytes": pack[@"bytes"],
+                        @"pack": pack[@"name"] ?: @"",
+                    },
                 };
             }
         }
@@ -74,9 +79,6 @@ static NSURL *tf_model_storage_directory(void) {
 }
 
 static NSURL *tf_model_installed_url(NSDictionary *pack) {
-    if ([pack[@"bundled"] boolValue]) {
-        return [NSBundle.mainBundle URLForResource:@"en" withExtension:@"bin"];
-    }
     if (!pack) return nil;
 
     // Content-addressed filenames keep old downloads isolated when a pack changes upstream.
@@ -102,9 +104,9 @@ static NSError *tf_model_error(NSString *message) {
                             userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
-static BOOL tf_model_matches_hash(NSURL *url, NSDictionary *pack) {
-    unsigned long long expected = [pack[@"bytes"] unsignedLongLongValue];
+static BOOL tf_model_file_matches(NSURL *url, unsigned long long expected, NSString * _Nullable expectedSHA256) {
     if (!tf_model_has_bytes(url, expected)) return NO;
+    if (expectedSHA256.length == 0) return YES;
 
     FILE *file = fopen(url.fileSystemRepresentation, "rb");
     if (!file) return NO;
@@ -130,7 +132,123 @@ static BOOL tf_model_matches_hash(NSURL *url, NSDictionary *pack) {
     for (size_t i = 0; i < sizeof(digest); i++) {
         snprintf(hex + i * 2, 3, "%02x", digest[i]);
     }
-    return [pack[@"sha256"] isEqualToString:[NSString stringWithUTF8String:hex]];
+    return [expectedSHA256 isEqualToString:[NSString stringWithUTF8String:hex]];
+}
+
+static BOOL tf_model_matches_hash(NSURL *url, NSDictionary *pack) {
+    return tf_model_file_matches(url, [pack[@"bytes"] unsignedLongLongValue], pack[@"sha256"]);
+}
+
+static BOOL tf_model_copy_atomically(NSURL *source, NSURL *destination) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *directory = destination.URLByDeletingLastPathComponent;
+    NSError *error = nil;
+    if (!directory || ![fm createDirectoryAtURL:directory
+                   withIntermediateDirectories:YES attributes:nil error:&error]) {
+        return NO;
+    }
+
+    NSURL *stage = [directory URLByAppendingPathComponent:@".model.XXXXXX"];
+    char *stagePath = strdup(stage.fileSystemRepresentation);
+    if (!stagePath) return NO;
+
+    int stageFD = mkstemp(stagePath);
+    if (stageFD < 0) {
+        free(stagePath);
+        return NO;
+    }
+    FILE *output = fdopen(stageFD, "wb");
+    FILE *input = output ? fopen(source.fileSystemRepresentation, "rb") : NULL;
+    BOOL ok = output != NULL && input != NULL;
+    unsigned char buffer[64 * 1024];
+    while (ok) {
+        size_t count = fread(buffer, 1, sizeof(buffer), input);
+        if (count > 0 && fwrite(buffer, 1, count, output) != count) {
+            ok = NO;
+            break;
+        }
+        if (count < sizeof(buffer)) {
+            if (ferror(input)) ok = NO;
+            break;
+        }
+    }
+    if (input && fclose(input) != 0) ok = NO;
+    if (output) {
+        if (fclose(output) != 0) ok = NO;
+    } else {
+        close(stageFD);
+    }
+    if (ok && rename(stagePath, destination.fileSystemRepresentation) != 0) ok = NO;
+    if (!ok) unlink(stagePath);
+    free(stagePath);
+    return ok;
+}
+
+BOOL tf_model_import_legacy_model(NSArray<NSURL *> *candidateFiles) {
+    @autoreleasepool {
+        NSDictionary *pack = tf_model_pack(@"en");
+        NSURL *destination = tf_model_installed_url(pack);
+        if (!pack || !destination) return NO;
+        unsigned long long modelBytes = [pack[@"modelBytes"] unsignedLongLongValue];
+        if (modelBytes == 0) return NO;
+
+        // Preserve an already-installed content-addressed pack untouched.
+        if (tf_model_has_bytes(destination, modelBytes)) return YES;
+
+        NSString *modelSHA256 = [pack[@"modelSha256"] isKindOfClass:NSString.class]
+            ? pack[@"modelSha256"] : nil;
+        for (NSURL *candidate in candidateFiles) {
+            if (![candidate isKindOfClass:NSURL.class] || !candidate.isFileURL) continue;
+            if (!tf_model_file_matches(candidate, modelBytes, modelSHA256)) continue;
+            if (tf_model_copy_atomically(candidate, destination)) return YES;
+        }
+        return NO;
+    }
+}
+
+static void tf_model_add_bundle_candidate(NSMutableArray<NSURL *> *candidates, NSURL *bundleURL) {
+    if (bundleURL == nil) return;
+    NSURL *file = [[bundleURL URLByAppendingPathComponent:@"Contents" isDirectory:YES]
+        URLByAppendingPathComponent:@"Resources" isDirectory:YES];
+    file = [file URLByAppendingPathComponent:@"en.bin" isDirectory:NO];
+    if (file != nil) [candidates addObject:file];
+}
+
+void tf_model_migrate_legacy_default(void) {
+    @autoreleasepool {
+        NSDictionary *pack = tf_model_pack(@"en");
+        NSURL *destination = tf_model_installed_url(pack);
+        if (!pack || !destination) return;
+        unsigned long long modelBytes = [pack[@"modelBytes"] unsignedLongLongValue];
+        if (modelBytes == 0 || tf_model_has_bytes(destination, modelBytes)) return;
+
+        NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+        tf_model_add_bundle_candidate(candidates, NSBundle.mainBundle.bundleURL);
+        tf_model_add_bundle_candidate(candidates, [NSURL fileURLWithPath:@"/Applications/TinyFlow.app" isDirectory:YES]);
+
+        NSURL *home = [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES];
+        if (home != nil) {
+            tf_model_add_bundle_candidate(candidates, [home URLByAppendingPathComponent:@"Applications/TinyFlow.app" isDirectory:YES]);
+            tf_model_add_bundle_candidate(candidates, [home URLByAppendingPathComponent:@"Downloads/TinyFlow.app" isDirectory:YES]);
+            tf_model_add_bundle_candidate(candidates, [home URLByAppendingPathComponent:@"Desktop/TinyFlow.app" isDirectory:YES]);
+
+            NSURL *trash = [home URLByAppendingPathComponent:@".Trash" isDirectory:YES];
+            NSArray<NSURL *> *entries = [[NSFileManager defaultManager]
+                contentsOfDirectoryAtURL:trash
+             includingPropertiesForKeys:nil
+                                options:0
+                                  error:NULL];
+            for (NSURL *entry in entries) {
+                NSString *name = entry.lastPathComponent.lowercaseString;
+                if ([name hasPrefix:@"tinyflow"] && [name hasSuffix:@".app"]) {
+                    tf_model_add_bundle_candidate(candidates, entry);
+                }
+            }
+        }
+
+        [candidates addObject:[tf_model_storage_directory() URLByAppendingPathComponent:@"en.bin" isDirectory:NO]];
+        tf_model_import_legacy_model(candidates);
+    }
 }
 
 static NSError *tf_model_publish(NSURL *download, NSURL *destination, NSDictionary *pack) {
@@ -281,10 +399,6 @@ void tf_model_install_language(NSString *code, TFModelProgress progress, TFModel
             completion(nil);
             return;
         }
-        if ([pack[@"bundled"] boolValue]) {
-            completion(tf_model_error(@"The bundled language model is missing. Reinstall TinyFlow."));
-            return;
-        }
 
         NSString *name = pack[@"name"];
         TFModelDownload *download = gModelDownloads[name];
@@ -313,4 +427,18 @@ void tf_model_install_language(NSString *code, TFModelProgress progress, TFModel
             progress(download.progress);
         }
     });
+}
+
+int tf_model_copy_installed_path(const char *language, char *out, size_t out_cap) {
+    @autoreleasepool {
+        if (out == NULL || out_cap == 0) return -1;
+        NSString *code = (language != NULL && language[0] != '\0')
+            ? [NSString stringWithUTF8String:language]
+            : @"en";
+        NSURL *url = tf_model_url_for_language(code ?: @"en");
+        const char *path = url.fileSystemRepresentation;
+        if (path == NULL) return -1;
+        int written = snprintf(out, out_cap, "%s", path);
+        return (written >= 0 && (size_t)written < out_cap) ? 0 : -1;
+    }
 }

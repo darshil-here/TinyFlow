@@ -7,8 +7,8 @@ set -eu
 # Outputs in <cache>:
 #   libtinyasr.a                  Static library built from pinned commit (--features c-api, macOS 15.0+)
 #   include/tinyasr.h             Upstream C header (SHA-256 verified)
-#   en.bin                        Raw uncompressed en-ru-uk.tzf model (SHA-256 verified)
-#   silero_vad.onnx               Raw uncompressed Silero VAD ONNX model (sibling to en.bin, SHA-256 verified)
+#   en.bin                        Raw uncompressed en-ru-uk.tzf test fixture/cache (SHA-256 verified; not bundled in the app)
+#   silero_vad.onnx               Raw uncompressed Silero VAD ONNX model (bundled in the app, SHA-256 verified)
 #   LICENSE                       Upstream tinyasr Apache-2.0 license text
 #   RUST_COPYRIGHT-library.html   Rust standard library copyright & third-party notices
 

@@ -6,9 +6,10 @@ TinyASR inference library and models
   License: Apache License 2.0. See licenses/TinyASR.txt.
   Inference code: https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
   Model distribution: https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
-  The app ships the English, Russian, and Ukrainian weights from en-ru-uk.tzf.gz
-  as uncompressed en.bin. Additional language packs listed in TinyASR-languages.json
-  can be downloaded on demand from the same pinned revision.
+  The app does not bundle TinyASR model weights. Language packs listed in
+  TinyASR-languages.json (including the default English, Russian, and Ukrainian
+  en-ru-uk pack) are downloaded on demand from the same pinned revision and
+  stored locally in Application Support.
 
   TinyASR credits ESPnet's YODAS v3 as its primary training corpus and cites
   CC BY 3.0. The dataset card lists CC BY 4.0 in its metadata and describes

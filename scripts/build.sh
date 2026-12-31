@@ -115,7 +115,6 @@ for mb_spec in "TinyFlowMenuBarIcon.png:22" "TinyFlowMenuBarIcon@2x.png:44"; do
 done
 
 cp resources/Info.plist "$contents/Info.plist"
-cp "$cache/en.bin" "$resources/en.bin"
 cp "$cache/silero_vad.onnx" "$resources/silero_vad.onnx"
 cp resources/TinyASR-languages.json "$resources/"
 cp LICENSE NOTICE "$resources/"

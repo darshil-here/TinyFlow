@@ -294,6 +294,23 @@ static BOOL gLanguageDownloading;
 static double gLanguageProgress;
 static NSError * _Nullable gLanguageError;
 
+static NSString *tf_language_display_name(NSDictionary<NSString *, id> * _Nullable entry, NSString *fallback) {
+    NSString *name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : fallback;
+    NSString *pack = [entry[@"pack"] isKindOfClass:NSString.class] ? entry[@"pack"] : @"";
+    if (pack.length > 0 && ![name containsString:pack]) {
+        return [NSString stringWithFormat:@"%@ (%@)", name, pack];
+    }
+    return name;
+}
+
+static NSString *tf_selected_model_code(void) {
+    return gLanguageCandidate ?: tf_setting_language();
+}
+
+static BOOL tf_selected_model_ready(void) {
+    return tf_model_url_for_language(tf_selected_model_code()) != nil;
+}
+
 #pragma mark - Helper Views
 
 @interface TFFlippedView : NSView
@@ -1397,6 +1414,7 @@ static float tf_speech_visual_gain(float level) {
     [self.languagePopup.widthAnchor constraintLessThanOrEqualToConstant:270.0].active = YES;
 
     self.languageDownloadButton = [NSButton buttonWithTitle:@"Download" target:self action:@selector(downloadLanguage:)];
+    [self.languageDownloadButton setAccessibilityLabel:@"Download language model"];
     self.languageStatusLabel = tf_caption(@"");
     self.languageStatusLabel.maximumNumberOfLines = 2;
     self.languageProgressIndicator = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
@@ -1404,7 +1422,7 @@ static float tf_speech_visual_gain(float level) {
     self.languageProgressIndicator.minValue = 0.0;
     self.languageProgressIndicator.maxValue = 1.0;
     self.languageProgressIndicator.displayedWhenStopped = YES;
-    [self.languageProgressIndicator setAccessibilityLabel:@"Language model download"];
+    [self.languageProgressIndicator setAccessibilityLabel:@"Language model download progress"];
     [self.languageProgressIndicator.widthAnchor constraintEqualToConstant:180.0].active = YES;
 
     NSStackView *row = tf_hstack(@[self.languagePopup, self.languageDownloadButton], 8.0);
@@ -1434,24 +1452,27 @@ static float tf_speech_visual_gain(float level) {
         [indicator stopAnimation:nil];
     }
 
-    NSString *activeName = tf_language_entry(active)[@"name"] ?: active;
-    NSString *activeStatus = tf_model_url_for_language(active) != nil
-        ? [NSString stringWithFormat:@"Using %@.", activeName]
-        : [NSString stringWithFormat:@"%@ needs a model.", activeName];
+    NSString *selectedName = tf_language_display_name(entry, selected);
+    NSString *activeName = tf_language_display_name(tf_language_entry(active), active);
     NSString *detail = @"";
     if (gLanguageDownloading) {
-        NSString *name = entry[@"name"];
         detail = gLanguageProgress < 0
-            ? [NSString stringWithFormat:@"Preparing %@…", name]
-            : [NSString stringWithFormat:@"Downloading %@ (%.0f%%)…", name, gLanguageProgress * 100.0];
+            ? [NSString stringWithFormat:@"Preparing %@…", selectedName]
+            : [NSString stringWithFormat:@"Downloading %@ (%.0f%%)…", selectedName, gLanguageProgress * 100.0];
     } else if (needsDownload) {
         NSString *size = [NSByteCountFormatter stringFromByteCount:[entry[@"bytes"] longLongValue]
                                                       countStyle:NSByteCountFormatterCountStyleFile];
         detail = gLanguageError == nil
-            ? [NSString stringWithFormat:@"Download size: %@.", size]
-            : [NSString stringWithFormat:@"Download failed. Retry (%@).", size];
+            ? [NSString stringWithFormat:@"%@ · Download size: %@.", selectedName, size]
+            : [NSString stringWithFormat:@"Download failed for %@. Retry (%@).", selectedName, size];
+    } else if (tf_model_url_for_language(selected) != nil) {
+        detail = [NSString stringWithFormat:@"Using %@.", selectedName];
+    } else if (![active isEqualToString:selected]) {
+        detail = tf_model_url_for_language(active) != nil
+            ? [NSString stringWithFormat:@"Using %@.", activeName]
+            : [NSString stringWithFormat:@"%@ needs a model.", activeName];
     }
-    self.languageStatusLabel.stringValue = detail.length ? [NSString stringWithFormat:@"%@ %@", detail, activeStatus] : activeStatus;
+    self.languageStatusLabel.stringValue = detail;
     self.languageStatusLabel.toolTip = gLanguageError.localizedDescription;
     self.languageStatusLabel.textColor = gLanguageError == nil ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
 }
@@ -2650,6 +2671,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 #pragma mark - Guided Setup and Practice
 
 typedef NS_ENUM(NSInteger, TFSetupStep) {
+    TFSetupModel,
     TFSetupMicrophone,
     TFSetupFn,
     TFSetupAutoPaste,
@@ -2749,6 +2771,15 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     return [self repairHelp:text openSettings:action includePath:YES];
 }
 
+- (NSView *)modelPage {
+    NSView *languagePicker = [self makeLanguagePicker];
+    return [self pageWithViews:@[
+        tf_caption(@"TinyFlow needs a speech model before it can dictate. Download it once; speech is transcribed on this Mac and works offline afterward."),
+        tf_caption(@"Recognition language"), languagePicker,
+        tf_caption(@"You can change the language later in Settings."),
+    ]];
+}
+
 - (NSView *)microphonePage {
     self.microphonePopup = [self makeMicrophonePopup];
     self.micStatus = tf_caption(@"");
@@ -2790,7 +2821,6 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 }
 
 - (NSView *)practicePage {
-    NSView *languagePicker = [self makeLanguagePicker];
     self.practiceStatus = tf_caption(@"");
     self.practiceHelp = tf_caption(@"");
     self.toggleButton = [self button:@"Start Dictation" action:@selector(toggleDictation:)];
@@ -2815,7 +2845,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     scroll.documentView = self.practiceView;
 
     return [self pageWithViews:@[
-        self.practiceHelp, tf_caption(@"Recognition language"), languagePicker,
+        self.practiceHelp,
         tf_hstack(@[self.toggleButton, self.practiceStatus], 8.0), scroll,
     ]];
 }
@@ -2845,7 +2875,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     [self.progressIndicator.widthAnchor constraintEqualToAnchor:header.widthAnchor].active = YES;
     self.stepHost = [[NSView alloc] initWithFrame:NSZeroRect];
     [self.stepHost setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
-    self.pages = @[[self microphonePage], [self fnPage], [self pastePage], [self practicePage], [self finishPage]];
+    self.pages = @[[self modelPage], [self microphonePage], [self fnPage], [self pastePage], [self practicePage], [self finishPage]];
 
     self.skipButton = [self button:@"Skip Setup" action:@selector(finishSetup:)];
     self.backButton = [self button:@"Back" action:@selector(previousStep:)];
@@ -2866,7 +2896,9 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     self.practiceCapture = 0;
     self.fnRepairExpanded = NO;
     self.pasteRepairExpanded = NO;
-    [self showStep:TFSetupMicrophone];
+    TFSetupStep start = tf_model_url_for_language(tf_setting_language()) != nil
+        ? TFSetupMicrophone : TFSetupModel;
+    [self showStep:start];
     [self refreshAll];
 }
 
@@ -2888,25 +2920,29 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
         [page.bottomAnchor constraintLessThanOrEqualToAnchor:self.stepHost.bottomAnchor],
     ]];
 
-    NSArray<NSString *> *headings = @[@"Connect your microphone", @"Set up Hold Fn", @"Set up Auto-Paste",
+    NSArray<NSString *> *headings = @[@"Download the speech model", @"Connect your microphone",
+                                     @"Set up Hold Fn", @"Set up Auto-Paste",
                                      @"Try dictation", @"Start using TinyFlow"];
     self.stepHeading.stringValue = headings[step];
     self.stepLabel.stringValue = [NSString stringWithFormat:@"Step %ld of %ld", (long)step + 1, (long)TFSetupStepCount];
     self.progressIndicator.doubleValue = (double)(step + 1);
     self.progressIndicator.toolTip = self.stepLabel.stringValue;
-    self.backButton.enabled = step > TFSetupMicrophone;
+    self.backButton.enabled = step > TFSetupModel;
     self.skipButton.hidden = step == TFSetupFinish;
+    self.skipButton.enabled = step != TFSetupModel;
     self.nextButton.enabled = YES;
+    if (step == TFSetupModel) [self refreshLanguageControls:YES];
     [self refreshPermissions];
 }
 
 - (void)previousStep:(id _Nullable)sender {
     (void)sender;
-    if (self.step > TFSetupMicrophone) [self showStep:self.step - 1];
+    if (self.step > TFSetupModel) [self showStep:self.step - 1];
 }
 
 - (void)nextStep:(id _Nullable)sender {
     (void)sender;
+    if (self.step == TFSetupModel && !tf_selected_model_ready()) return;
     if (self.step < TFSetupFinish) [self showStep:self.step + 1];
     else [self finishSetup:nil];
 }
@@ -2974,6 +3010,12 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     self.finishOutput.hidden = !micReady;
 
     switch (self.step) {
+        case TFSetupModel:
+            self.nextButton.title = @"Continue";
+            self.nextButton.enabled = tf_selected_model_ready();
+            self.skipButton.enabled = NO;
+            self.backButton.enabled = NO;
+            break;
         case TFSetupMicrophone: self.nextButton.title = micReady ? @"Continue" : @"Continue without Mic"; break;
         case TFSetupFn: self.nextButton.title = !fnOn || fnReady ? @"Continue" : @"Continue without Fn"; break;
         case TFSetupAutoPaste: self.nextButton.title = !pasteOn || postReady ? @"Continue" : @"Continue without Auto-Paste"; break;
@@ -2985,6 +3027,12 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 }
 
 - (void)refreshLiveStatus {
+    if (self.step == TFSetupModel) {
+        self.nextButton.enabled = tf_selected_model_ready();
+        self.skipButton.enabled = NO;
+        self.backButton.enabled = NO;
+        return;
+    }
     if (self.step != TFSetupPractice) return;
     BOOL micReady = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusAuthorized;
     BOOL modelReady = tf_model_url_for_language(tf_setting_language()) != nil;
@@ -3042,6 +3090,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 
 - (void)finishSetup:(id _Nullable)sender {
     (void)sender;
+    if (self.step == TFSetupModel && !tf_selected_model_ready()) return;
     [self.window close];
 }
 
@@ -3156,7 +3205,10 @@ void tf_show_setup(void) {
 }
 
 void tf_show_setup_if_needed(void) {
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:kTFPrefSetupCompleted]) tf_show_setup();
+    tf_model_migrate_legacy_default();
+    BOOL modelReady = tf_model_url_for_language(tf_setting_language()) != nil;
+    BOOL completed = [[NSUserDefaults standardUserDefaults] boolForKey:kTFPrefSetupCompleted];
+    if (!modelReady || !completed) tf_show_setup();
 }
 
 TFPracticeReceiver _Nullable tf_capture_practice_receiver(void) {

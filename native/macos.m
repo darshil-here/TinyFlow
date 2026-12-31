@@ -95,6 +95,19 @@ static BOOL tf_is_idle_status(uint32_t status) {
     }
 }
 
+static BOOL tf_active_model_ready(void) {
+    return tf_model_url_for_language(tf_setting_language()) != nil;
+}
+
+static void tf_block_missing_model(void) {
+    gHoldOwnedCapture = NO;
+    gFnSessionSuppressesOverlay = NO;
+    gLastErrorDetail = @"Download a speech model before dictating.";
+    gLastOutcomeDetail = nil;
+    tf_show_status(TF_RECOGNITION_ERROR);
+    tf_show_setup();
+}
+
 static void tf_cancel_pending_fn_hold(void) {
     gPendingFnHoldToken++;
     gPendingFnHoldActive = NO;
@@ -805,6 +818,10 @@ static void tf_fn_action_callback(uint32_t action) {
                     if (!tf_is_idle_status(gState)) {
                         return;
                     }
+                    if (!tf_active_model_ready()) {
+                        tf_block_missing_model();
+                        return;
+                    }
                     gHoldOwnedCapture = YES;
                     gFnSessionSuppressesOverlay = YES;
                     gState = tf_dispatch(gState, TF_HOLD_START);
@@ -1061,6 +1078,10 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
 void tf_request_dictation_toggle(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         tf_cancel_pending_fn_hold();
+        if (tf_is_idle_status(gState) && !tf_active_model_ready()) {
+            tf_block_missing_model();
+            return;
+        }
         if (tf_is_idle_status(gState)) {
             gHoldOwnedCapture = NO;
             gFnSessionSuppressesOverlay = NO;
@@ -1272,9 +1293,7 @@ void tf_finish_capture(void) {
 
         NSString *modelPath = ctx.modelURL.path;
         if (modelPath.length == 0 || ![NSFileManager.defaultManager isReadableFileAtPath:modelPath]) {
-            BOOL bundled = [@[@"en", @"ru", @"uk"] containsObject:ctx.language];
-            gLastErrorDetail = bundled ? @"The bundled language model is missing. Reinstall TinyFlow."
-                : @"The selected language model is missing. Download it again in TinyFlow Settings.";
+            gLastErrorDetail = @"Download a speech model before dictating.";
             tf_dispatch_capture_event(TF_TRANSCRIPTION_FAILED, generation);
             return;
         }
@@ -1313,7 +1332,7 @@ void tf_finish_capture(void) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (generation != gCaptureGeneration) return;
                     gLastErrorDetail = result == -2
-                        ? @"Could not open the speech model. Check the selected language in TinyFlow Settings."
+                        ? @"Could not open the speech model. Download it again in TinyFlow Settings."
                         : [NSString stringWithFormat:@"Recognition failed (code %d).", result];
                     tf_dispatch_capture_event(TF_TRANSCRIPTION_FAILED, generation);
                 });

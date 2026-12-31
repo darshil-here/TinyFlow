@@ -2,7 +2,7 @@
 
 # TinyFlow
 
-A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). Hold **Fn (Globe)** or press **Control + Shift + Space (`⌃⇧Space`)** to dictate — speech is transcribed locally on your Mac with bundled models, and audio, transcripts, vocabulary, and optional app context never leave your device.
+A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). Hold **Fn (Globe)** or press **Control + Shift + Space (`⌃⇧Space`)** to dictate — speech is transcribed locally on your Mac with on-device speech models, and audio, transcripts, vocabulary, and optional app context never leave your device.
 
 Maintained by [@darshil-here](https://github.com/darshil-here).
 
@@ -26,15 +26,16 @@ Prebuilt releases are **ad-hoc signed** and not notarized with Apple. If macOS b
 
 ### First-run setup
 
-On first launch, **TinyFlow Setup** walks through five steps:
+On first launch, **TinyFlow Setup** walks through six steps:
 
-1. **Connect your microphone** (required for dictation).
-2. **Set up Hold Fn** (optional Input Monitoring permission).
-3. **Set up Auto-Paste** (optional Accessibility permission).
-4. **Try dictation** in an isolated local practice field.
-5. **Start using TinyFlow**.
+1. **Download the speech model** (required before dictating; defaults to the `en-ru-uk` pack for English, Russian, and Ukrainian, ~31.9 MiB).
+2. **Connect your microphone** (required for dictation).
+3. **Set up Hold Fn** (optional Input Monitoring permission).
+4. **Set up Auto-Paste** (optional Accessibility permission).
+5. **Try dictation** in an isolated local practice field.
+6. **Start using TinyFlow**.
 
-You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → Practice**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
+The model step cannot be skipped or continued until the selected model is installed. If you update from a version that bundled `en.bin`, TinyFlow migrates that model automatically on launch so you do not need to download it again. You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → Practice**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
 
 ## Use it
 
@@ -58,14 +59,16 @@ Both **Hold Fn to dictate** and **Auto-paste** default to **on** in Settings ind
 
 ## Languages & local models
 
-TinyFlow ships with the `en-ru-uk` TinyASR pack (`en.bin`) and `silero_vad.onnx` inside the app bundle, so **English**, **Russian**, and **Ukrainian** work immediately offline.
+TinyFlow bundles `silero_vad.onnx` for voice activity detection but does not bundle the TinyASR speech weights, keeping the app download small. On first launch, **TinyFlow Setup** downloads the default `en-ru-uk` pack (**English**, **Russian**, and **Ukrainian**, ~31.9 MiB compressed). Once installed, those languages work fully offline.
 
-From **Settings** or **Setup**, you can download **36 additional verified packs** (**37 total**, covering **94 language and script entries**, ~28.7–37.9 MiB compressed each) from the pinned [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) revision. Downloads are verified by exact byte count and SHA-256 checksum and stored locally in `~/Library/Application Support/TinyFlow/Models/`.
+From **Setup** or **Settings**, you can download all **37 verified packs** (**94 language and script entries**, ~28.7–37.9 MiB compressed each) from the pinned [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) revision. Downloads are verified by exact byte count and SHA-256 checksum, unpacked atomically, and stored locally in `~/Library/Application Support/TinyFlow/Models/` with content-addressed filenames. Existing downloaded packs remain in place across app updates, and a legacy bundled `en.bin` from an older app copy (including one in the Trash or `~/Library/Application Support/TinyFlow/Models/en.bin`) is migrated automatically when its size and SHA-256 match the pinned `en-ru-uk` pack.
+
+The app never bundles a speech model in `Contents/Resources`. If the active language's model is missing, dictation is blocked with a prompt to download it, and **TinyFlow Setup** opens at the model step.
 
 <details>
 <summary>All 37 supported TinyASR packs (94 language & script entries)</summary>
 
-- `en-ru-uk` *(bundled)*: English, Russian, Ukrainian
+- `en-ru-uk` (31.9 MiB): English, Russian, Ukrainian *(default first-run download)*
 - `am` (35.0 MiB): Amharic
 - `ar` (29.8 MiB): Arabic (Standard), Egyptian, Levantine, Gulf, Iraqi, Moroccan, Algerian, Tunisian, Libyan, Sudanese, Yemeni, Mauritanian
 - `be` (35.1 MiB): Belarusian
@@ -153,7 +156,7 @@ blood test
 open dist/TinyFlow.app
 ```
 
-`./scripts/build.sh` fetches and SHA-256-verifies the pinned TinyASR source, bundled models (`en.bin`, `silero_vad.onnx`), and isolated Rust toolchain into `.build/tinyasr`, compiles the Blood static library and `native/*.m` + `native/main.c` for `arm64` (macOS 15.0+), embeds license notices, signs the bundle, and writes:
+`./scripts/build.sh` fetches and SHA-256-verifies the pinned TinyASR source, the bundled VAD model (`silero_vad.onnx`), the `en.bin` test fixture/cache (not packaged into the app), and an isolated Rust toolchain into `.build/tinyasr`, compiles the Blood static library and `native/*.m` + `native/main.c` for `arm64` (macOS 15.0+), embeds the catalog and license notices, signs the bundle, and writes:
 
 - `dist/TinyFlow.app`
 - `dist/TinyFlow-<version>-macos-arm64.dmg`
@@ -177,9 +180,12 @@ The built binary also supports headless diagnostics and transcription:
 ```sh
 dist/TinyFlow.app/Contents/MacOS/TinyFlow --version
 dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.wav
+dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.wav --model .build/tinyasr/en.bin
 ```
 
-`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled models and license notices, checksums (when present), CLI speech/silence/error checks, and 8 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, and `fn-bubble-lifecycle.m`). Physical `Fn` holds and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
+`--transcribe` uses the installed model for English in `~/Library/Application Support/TinyFlow/Models/` by default, or an explicit `--model <path>` file (for example the cached `.build/tinyasr/en.bin` test fixture). The app bundle includes `silero_vad.onnx` but no `en.bin`.
+
+`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 9 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, and `models.m`). Physical `Fn` holds and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
 
 ## Architecture
 
@@ -190,7 +196,7 @@ dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.
 
 TinyFlow’s original code and documentation are **MIT** licensed — see [LICENSE](LICENSE).
 
-Bundled third-party components and notices are listed in [NOTICE](NOTICE) and packaged in `TinyFlow.app/Contents/Resources/licenses/`:
+Third-party components and notices are listed in [NOTICE](NOTICE) and packaged in `TinyFlow.app/Contents/Resources/licenses/`. TinyASR language models are downloaded on demand from the pinned model revision:
 
 - [TinyASR](https://github.com/dkaraush/tinyasr) inference library and [model distribution](https://huggingface.co/TelegramMessenger/TinyASR) (Apache 2.0; training corpus noted on the [YODAS v3 dataset card](https://huggingface.co/datasets/espnet/yodas3))
 - [Silero VAD](https://github.com/snakers4/silero-vad) (MIT)

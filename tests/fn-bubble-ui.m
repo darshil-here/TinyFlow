@@ -120,6 +120,7 @@ void tf_model_install_language(NSString *code, void (^progress)(double), void (^
     (void)progress;
     completion(nil);
 }
+void tf_model_migrate_legacy_default(void) {}
 
 #define NSUserDefaults TestBubbleDefaults
 #define NSWorkspace TestBubbleWorkspace

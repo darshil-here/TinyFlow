@@ -43,6 +43,8 @@ static NSUInteger gWindowShowCalls = 0;
 static BOOL gTestSetupVisible = NO;
 static BOOL gTestSettingsVisible = NO;
 static BOOL gModelInstalled = NO;
+static BOOL gEnInstalled = YES;
+static NSUInteger gMigrateCalls = 0;
 static NSUInteger gInstallCalls = 0;
 static NSString *gInstallCode = nil;
 static void (^gInstallProgress)(double) = nil;
@@ -164,7 +166,10 @@ NSString *tf_model_canonical_language(NSString *code) {
 }
 
 NSURL *tf_model_url_for_language(NSString *code) {
-    if ([code isEqualToString:@"en"] || (gModelInstalled && [code isEqualToString:@"zh-Hant"])) {
+    if ([code isEqualToString:@"en"] && gEnInstalled) {
+        return [NSURL fileURLWithPath:@"/mock/model"];
+    }
+    if (gModelInstalled && [code isEqualToString:@"zh-Hant"]) {
         return [NSURL fileURLWithPath:@"/mock/model"];
     }
     return nil;
@@ -175,6 +180,10 @@ void tf_model_install_language(NSString *code, void (^progress)(double), void (^
     gInstallCode = [code copy];
     gInstallProgress = [progress copy];
     gInstallCompletion = [completion copy];
+}
+
+void tf_model_migrate_legacy_default(void) {
+    gMigrateCalls++;
 }
 
 /* Contract stubs satisfied here instead of linking native/macos.m. */
@@ -245,6 +254,8 @@ static void reset_env(void) {
     gTestSetupVisible = NO;
     gTestSettingsVisible = NO;
     gModelInstalled = NO;
+    gEnInstalled = YES;
+    gMigrateCalls = 0;
     gInstallCalls = 0;
     gInstallCode = nil;
     gInstallProgress = nil;
@@ -307,24 +318,26 @@ static void test_guided_setup_and_reentry(void) {
     TestDefaults *defaults = [TestDefaults standardUserDefaults];
     tf_show_setup_if_needed();
     check(gSetup != nil && gWindowShowCalls > 0 && gSetup.step == TFSetupMicrophone,
-          "First launch opens the microphone step.");
+          "Existing installed model starts setup at the microphone step.");
     check(gSetup.progressIndicator != nil && !gSetup.progressIndicator.indeterminate &&
           gSetup.progressIndicator.minValue == 0.0 &&
           gSetup.progressIndicator.maxValue == (double)TFSetupStepCount &&
-          gSetup.progressIndicator.doubleValue == 1.0,
-          "Guided setup exposes a five-step determinate progress indicator.");
-    check(!gSetup.backButton.enabled && !gSetup.skipButton.hidden && gSetup.nextButton.enabled,
-          "First step offers Skip and Next but not Back.");
+          gSetup.progressIndicator.doubleValue == 2.0,
+          "Guided setup exposes a six-step determinate progress indicator.");
+    check(gSetup.backButton.enabled && !gSetup.skipButton.hidden && gSetup.skipButton.enabled &&
+          gSetup.nextButton.enabled,
+          "Microphone step can return to the model step and offers Skip and Next.");
     check(gPromptAXCalls == 0 && gRequestFnCalls == 0 && gRequestMicCalls == 0 && gOpenedURLCount == 0,
           "First launch must not request permissions.");
     check(gInstallCalls == 0, "Opening setup must not download a model.");
+    check(gMigrateCalls == 1, "Launch checks for a legacy bundled model before deciding onboarding.");
 
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 2.0 &&
+    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 3.0 &&
           gSetup.backButton.enabled && [gSetup.fnStatus.stringValue containsString:@"required"],
           "Continue advances progress, enables Back, and shows missing Fn permission.");
     [gSetup previousStep:nil];
-    check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 1.0,
+    check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 2.0,
           "Back returns to the prior setup step and progress.");
     [gSetup finishSetup:nil];
     check([defaults boolForKey:kTFPrefSetupCompleted], "Skip records dismissal.");
@@ -343,11 +356,11 @@ static void test_guided_setup_and_reentry(void) {
     [gSetup nextStep:nil];
     check(gSetup.pasteButton.hidden, "Saved Auto-Paste Off must hide the permission prompt.");
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 4.0 &&
+    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 5.0 &&
           !gSetup.toggleButton.enabled,
           "Practice should direct users back if microphone access is missing.");
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFinish && gSetup.progressIndicator.doubleValue == 5.0 &&
+    check(gSetup.step == TFSetupFinish && gSetup.progressIndicator.doubleValue == 6.0 &&
           gSetup.skipButton.hidden && gSetup.finishShortcut.hidden &&
           [gSetup.finishStatus.stringValue containsString:@"needs microphone access"],
           "Final step completes progress and does not suggest shortcuts when the microphone is blocked.");
@@ -403,11 +416,89 @@ static void test_isolated_practice_and_finish(void) {
           "Closing setup discards delayed results and releases the routing for real dictation.");
 }
 
+static void test_onboarding_model_step_mandatory(void) {
+    reset_env();
+    gEnInstalled = NO;
+    TestDefaults *defaults = [TestDefaults standardUserDefaults];
+    tf_show_setup_if_needed();
+    check(gSetup != nil && gWindowShowCalls > 0 && gSetup.step == TFSetupModel,
+          "Missing model opens onboarding at the mandatory speech-model step.");
+    check(gSetup.progressIndicator.doubleValue == 1.0 &&
+          gSetup.progressIndicator.maxValue == (double)TFSetupStepCount,
+          "Model onboarding is step 1 of the setup progress.");
+    check([gSetup.stepHeading.stringValue isEqualToString:@"Download the speech model"],
+          "Model step heading explains the requirement.");
+    check(!gSetup.backButton.enabled && !gSetup.skipButton.enabled &&
+          !gSetup.nextButton.enabled && [gSetup.nextButton.title isEqualToString:@"Continue"],
+          "Model step cannot go back, skip, or continue before install.");
+    check(!gSetup.languageDownloadButton.hidden &&
+          [gSetup.languageDownloadButton.title isEqualToString:@"Download"] &&
+          gSetup.languageProgressIndicator.hidden,
+          "Missing model shows Download and hides progress until started.");
+    check([gSetup.languageStatusLabel.stringValue containsString:@"English"] &&
+          [gSetup.languageStatusLabel.stringValue containsString:@"Download size"],
+          "Model step shows the model name and size.");
+    check([gSetup.languagePopup.titleOfSelectedItem containsString:@"English"],
+          "New users default to the en-ru-uk English selection.");
+    check(gPromptAXCalls == 0 && gRequestFnCalls == 0 && gRequestMicCalls == 0,
+          "Model step never requests permissions.");
+
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupModel, "Next cannot advance while the model is missing.");
+    [gSetup finishSetup:nil];
+    check(![defaults boolForKey:kTFPrefSetupCompleted],
+          "Skip cannot bypass the mandatory model requirement.");
+
+    [gSetup downloadLanguage:gSetup.languageDownloadButton];
+    check(gInstallCalls == 1 && [gInstallCode isEqualToString:@"en"] &&
+          !gSetup.languageProgressIndicator.hidden &&
+          !gSetup.languagePopup.enabled,
+          "Download starts through the shared installer state.");
+    gInstallProgress(0.5);
+    check(fabs(gSetup.languageProgressIndicator.doubleValue - 0.5) < 0.001 &&
+          [gSetup.languageStatusLabel.stringValue containsString:@"50%"] &&
+          !gSetup.nextButton.enabled,
+          "Download shows determinate progress and percentage while Continue stays disabled.");
+    gInstallCompletion([NSError errorWithDomain:@"Test" code:1 userInfo:nil]);
+    check([gSetup.languageDownloadButton.title isEqualToString:@"Retry Download"] &&
+          [gSetup.languageStatusLabel.stringValue containsString:@"Download failed"] &&
+          gSetup.languageProgressIndicator.hidden && gSetup.languagePopup.enabled &&
+          !gSetup.nextButton.enabled,
+          "Failed download offers Retry and keeps the step mandatory.");
+    [gSetup downloadLanguage:gSetup.languageDownloadButton];
+    check(gInstallCalls == 2 && [gInstallCode isEqualToString:@"en"],
+          "Retry starts the model download again.");
+    gEnInstalled = YES;
+    gInstallCompletion(nil);
+    check(tf_model_url_for_language(@"en") != nil &&
+          gSetup.nextButton.enabled && [gSetup.nextButton.title isEqualToString:@"Continue"] &&
+          gSetup.languageDownloadButton.hidden &&
+          [gSetup.languageStatusLabel.stringValue containsString:@"Using English"],
+          "Installed model enables Continue and hides Download.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 2.0 &&
+          gSetup.skipButton.enabled,
+          "Continue advances to the existing microphone setup flow after install.");
+
+    reset_env();
+    [[TestDefaults standardUserDefaults] setBool:YES forKey:kTFPrefSetupCompleted];
+    gEnInstalled = NO;
+    tf_show_setup_if_needed();
+    check(gSetup != nil && gSetup.step == TFSetupModel,
+          "Completed setup reopens onboarding when the active model is missing.");
+    reset_env();
+    [[TestDefaults standardUserDefaults] setBool:YES forKey:kTFPrefSetupCompleted];
+    gWindowShowCalls = 0;
+    tf_show_setup_if_needed();
+    check(gSetup == nil && gWindowShowCalls == 0,
+          "Installed model with completed setup does not reopen onboarding.");
+}
+
 static void test_language_download_keeps_active_language(void) {
     reset_env();
     tf_show_setup();
     tf_show_settings();
-    check(gInstallCalls == 0 && [tf_setting_language() isEqualToString:@"en"], "Launch keeps the bundled option.");
+    check(gInstallCalls == 0 && [tf_setting_language() isEqualToString:@"en"], "Launch keeps the default language.");
     check(gSettings.languagePopup.numberOfItems == 2 &&
           [gSettings.languagePopup itemTitleAtIndex:0].length > 0 &&
           [gSettings.languagePopup itemTitleAtIndex:1].length > 0,
@@ -907,6 +998,7 @@ int main(void) {
         test_defaults_independent_of_readiness();
         test_explicit_saved_off_preserved();
         test_guided_setup_and_reentry();
+        test_onboarding_model_step_mandatory();
         test_setup_fn_and_paste_cleanup();
         test_isolated_practice_and_finish();
         test_language_download_keeps_active_language();

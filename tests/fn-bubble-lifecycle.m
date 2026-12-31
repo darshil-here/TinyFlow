@@ -34,6 +34,8 @@ static BOOL gTestFnAccessGranted = YES;
 static BOOL gTestFnTapActive = YES;
 static BOOL gTestFnPref = YES;
 static BOOL gTestAutoPastePref = NO;
+static BOOL gTestModelInstalled = YES;
+static NSUInteger gShowSetupCalls = 0;
 
 static NSUInteger gOverlayCallCount = 0;
 static uint32_t gLastOverlayStatus = TF_READY;
@@ -190,12 +192,15 @@ int32_t tf_asr_transcribe_pcm(const char *m, const char *l, const char *c, const
 }
 NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
-NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
+NSURL *tf_model_url_for_language(NSString *code) {
+    (void)code;
+    return gTestModelInstalled ? [NSURL fileURLWithPath:@"/mock/model"] : nil;
+}
 NSString *tf_setting_microphone_uid(void) { return @""; }
 BOOL tf_setting_fn_enabled(void) { return gTestFnPref; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 void tf_show_settings(void) {}
-void tf_show_setup(void) {}
+void tf_show_setup(void) { gShowSetupCalls++; }
 void tf_show_setup_if_needed(void) {}
 TFPracticeReceiver tf_capture_practice_receiver(void) { return nil; }
 void tf_update_overlay(uint32_t status, NSString *detail, NSStatusBarButton *anchor) {
@@ -303,6 +308,8 @@ static void reset_state(void) {
     gTestFnTapActive = YES;
     gTestFnPref = YES;
     gTestAutoPastePref = NO;
+    gTestModelInstalled = YES;
+    gShowSetupCalls = 0;
     gOverlayCallCount = 0;
     gLastOverlayStatus = TF_READY;
     gLastOverlayMode = TF_OVERLAY_STANDARD;
@@ -462,6 +469,26 @@ static void test_cancel_failure_and_tap_shutdown(void) {
           "Tap shutdown/inactive must cancel Fn hold and hide bubble promptly.");
 }
 
+static void test_missing_model_blocks_dictation(void) {
+    reset_state();
+    gTestModelInstalled = NO;
+
+    tf_request_dictation_toggle();
+    check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 1; }),
+          "Menu/hotkey toggle without a speech model must show onboarding.");
+    check(gState == TF_READY && gStartCaptureCalls == 0 && gLastOverlayStatus == TF_RECOGNITION_ERROR &&
+          [gLastErrorDetail containsString:@"Download a speech model before dictating"],
+          "Missing model must block toggle capture and report a clear error.");
+
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 2; }),
+          "Fn hold-to-talk without a speech model must show onboarding.");
+    pump(0.05);
+    check(gState == TF_READY && gStartCaptureCalls == 0 && !gHoldOwnedCapture &&
+          [gLastErrorDetail containsString:@"Download a speech model before dictating"],
+          "Missing model must block Fn hold capture and keep the session idle.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -469,6 +496,7 @@ int main(void) {
         test_accidental_tap_delay();
         test_hold_release_transcribe_deliver_and_suppress();
         test_cancel_failure_and_tap_shutdown();
+        test_missing_model_blocks_dictation();
         puts("Fn bubble lifecycle, timing, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

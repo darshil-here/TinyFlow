@@ -15,6 +15,14 @@ void tf_model_install_language(NSString *code,
                                void (^ _Nullable progress)(double),
                                void (^completion)(NSError * _Nullable));
 
+// Imports a verified legacy bundled en.bin from candidate files into the
+// content-addressed installed location. Preserves an existing installed pack.
+// Exposed for tests so migration never needs to read or write real user folders.
+BOOL tf_model_import_legacy_model(NSArray<NSURL *> *candidateFiles);
+
+// Best-effort launch migration from old app bundles and the legacy Models/en.bin.
+void tf_model_migrate_legacy_default(void);
+
 NS_ASSUME_NONNULL_END
 
 #endif
