@@ -380,8 +380,8 @@ static void test_search_fast_path_matches_foundation(void) {
         @"abc def",
     ], "mixed fixture");
 
-    // Purely ASCII fixture exercises the cached fast path, including first and
-    // subsequent different queries and large uncached entries.
+    // Purely ASCII fixture exercises the ASCII fast path, including first and
+    // subsequent different queries and large entries.
     NSMutableString *big = [NSMutableString stringWithCapacity:70000];
     for (NSUInteger i = 0; i < 2700; i++) [big appendString:@"lorem ipsum dolor sit amet "];
     [big appendString:@"HugeNeedle"];
@@ -400,7 +400,7 @@ static void test_search_fast_path_matches_foundation(void) {
     ], "ASCII fixture");
 }
 
-static void test_search_cache_invalidation_on_setters_and_reload(void) {
+static void test_search_after_setters_and_reload(void) {
     write_fixture(@[
         custom_fixture_entry(@"cache-1", @"OriginalToken", @"OldAppName", @"com.old.bundle"),
     ], nil);
@@ -412,19 +412,19 @@ static void test_search_cache_invalidation_on_setters_and_reload(void) {
     check(entry != nil, "Fixture entry must load.");
     entry.text = @"ReplacementToken";
     check(tf_history_search(@"originaltoken").count == 0,
-          "Changing text must invalidate the cached search haystack.");
+          "Changing text must update search results.");
     check(tf_history_search(@"replacementtoken").count == 1,
           "Search must see new text immediately after setter mutation.");
 
     entry.appName = @"NewAppName";
     check(tf_history_search(@"oldappname").count == 0,
-          "Changing appName must invalidate the cached search haystack.");
+          "Changing appName must update search results.");
     check(tf_history_search(@"newappname").count == 1,
           "Search must see the new app name immediately.");
 
     entry.bundleIdentifier = @"com.new.bundle";
     check(tf_history_search(@"com.old.bundle").count == 0,
-          "Changing bundleIdentifier must invalidate the cached search haystack.");
+          "Changing bundleIdentifier must update search results.");
     check(tf_history_search(@"com.new.bundle").count == 1,
           "Search must see the new bundle id immediately.");
 
@@ -432,7 +432,7 @@ static void test_search_cache_invalidation_on_setters_and_reload(void) {
     check(tf_history_search(@"cafe").count == 1,
           "Non-ASCII text must fall back to Foundation diacritic-insensitive search.");
     check(tf_history_search(@"replacementtoken").count == 0,
-          "Non-ASCII replacement must not leave stale cached matches.");
+          "Non-ASCII replacement must not leave stale matches.");
     entry.text = @"PlainASCIIAgain";
     check(tf_history_search(@"cafe").count == 0,
           "Changing back to ASCII must invalidate the non-ASCII fallback state.");
@@ -441,7 +441,7 @@ static void test_search_cache_invalidation_on_setters_and_reload(void) {
 
     entry.appName = nil;
     check(tf_history_search(@"newappname").count == 0,
-          "Clearing appName must invalidate cached app name matches.");
+          "Clearing appName must remove old app name matches.");
 
     NSMutableString *mutable = [NSMutableString stringWithString:@"MutableFirst"];
     entry.text = mutable;
@@ -457,12 +457,12 @@ static void test_search_cache_invalidation_on_setters_and_reload(void) {
         custom_fixture_entry(@"reload-1", @"ReloadedToken", nil, nil),
     ], nil);
     check(tf_history_search(@"mutablefirst").count == 0,
-          "Storage reload must discard cached search state from old entries.");
+          "Storage reload must discard search state from old entries.");
     check(tf_history_search(@"reloadedtoken").count == 1,
           "Search must find entries after storage reload.");
     tf_history_clear_all();
     check(tf_history_search(@"reloadedtoken").count == 0,
-          "Clear History must not leave cached search matches behind.");
+          "Clear History must not leave search matches behind.");
 }
 
 static void test_recordings_keep_and_delete(void) {
@@ -745,7 +745,7 @@ int main(void) {
 
         test_save_load_schema_and_search();
         test_search_fast_path_matches_foundation();
-        test_search_cache_invalidation_on_setters_and_reload();
+        test_search_after_setters_and_reload();
         test_recordings_keep_and_delete();
         test_retention_prune_and_off();
         test_bounded_entries();

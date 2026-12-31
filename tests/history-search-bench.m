@@ -15,7 +15,7 @@
  * Usage: history-search-bench <fixture-dir> ["query 1|query 2|..."]
  *
  * Loads the fixture once, then runs each query once in order so the first
- * query includes any lazy cache construction and later queries measure
+ * query includes scratch allocation and later queries measure
  * warm/different-query search. Prints one parseable line.
  */
 

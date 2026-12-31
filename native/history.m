@@ -9,11 +9,7 @@
 #import "../include/tinyflow-models.h"
 
 #include <dlfcn.h>
-#include <stdlib.h>
 #include <string.h>
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -67,58 +63,7 @@ static void tf_history_notify(void) {
 
 #pragma mark - Entry Model
 
-// Warm search fast path: lazily cache a lowercased ASCII haystack per entry
-// (bounded by a small total budget). Larger entries reuse a transient scratch
-// buffer, and non-ASCII entries or queries fall back to Foundation's
-// case/diacritic/width-insensitive rangeOfString path.
-static const NSUInteger kTFHistorySearchCacheMaxEntryBytes = 64 * 1024;
-static const NSUInteger kTFHistorySearchCacheBudgetBytes = 4 * 1024 * 1024;
-static NSUInteger gTFHistorySearchCacheBytes = 0;
-
-@interface TFHistoryEntry () {
-@public
-    NSData * _Nullable _tfASCIISearchCache;
-    BOOL _tfASCIISearchChecked;
-    BOOL _tfASCIISearchEligible;
-}
-@end
-
 @implementation TFHistoryEntry
-
-- (void)tf_invalidateASCIISearchCache {
-    if (_tfASCIISearchCache != nil) {
-        NSUInteger length = _tfASCIISearchCache.length;
-        gTFHistorySearchCacheBytes = gTFHistorySearchCacheBytes >= length
-            ? gTFHistorySearchCacheBytes - length : 0;
-        _tfASCIISearchCache = nil;
-    }
-    _tfASCIISearchChecked = NO;
-    _tfASCIISearchEligible = NO;
-}
-
-- (void)setText:(NSString *)text {
-    _text = [text copy];
-    [self tf_invalidateASCIISearchCache];
-}
-
-- (void)setAppName:(NSString * _Nullable)appName {
-    _appName = [appName copy];
-    [self tf_invalidateASCIISearchCache];
-}
-
-- (void)setBundleIdentifier:(NSString * _Nullable)bundleIdentifier {
-    _bundleIdentifier = [bundleIdentifier copy];
-    [self tf_invalidateASCIISearchCache];
-}
-
-- (void)dealloc {
-    if (_tfASCIISearchCache != nil) {
-        NSUInteger length = _tfASCIISearchCache.length;
-        gTFHistorySearchCacheBytes = gTFHistorySearchCacheBytes >= length
-            ? gTFHistorySearchCacheBytes - length : 0;
-        _tfASCIISearchCache = nil;
-    }
-}
 
 - (instancetype)init {
     self = [super init];
@@ -327,50 +272,6 @@ TFHistoryEntry * _Nullable tf_history_entry(NSString *entryId) {
     return nil;
 }
 
-static BOOL tf_history_entry_matches(TFHistoryEntry *entry, NSArray<NSString *> *terms) {
-    if (terms.count == 0) return YES;
-    NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@",
-                          entry.text ?: @"",
-                          entry.appName ?: @"",
-                          entry.bundleIdentifier ?: @""];
-    NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch;
-    for (NSString *term in terms) {
-        if (term.length == 0) continue;
-        if ([haystack rangeOfString:term options:options].location == NSNotFound) return NO;
-    }
-    return YES;
-}
-
-typedef struct {
-    const uint8_t *bytes;
-    NSUInteger length;
-} TFHistoryASCIITerm;
-
-typedef NS_ENUM(NSInteger, TFHistoryASCIISearchResult) {
-    TFHistoryASCIISearchResultNoMatch = 0,
-    TFHistoryASCIISearchResultMatch = 1,
-    TFHistoryASCIISearchResultNonASCII = 2,
-};
-
-static void tf_history_ascii_lowercase(uint8_t *bytes, NSUInteger length) {
-    NSUInteger i = 0;
-#if defined(__ARM_NEON)
-    const uint8x16_t upperA = vdupq_n_u8('A');
-    const uint8x16_t upperZ = vdupq_n_u8('Z');
-    const uint8x16_t caseBit = vdupq_n_u8(0x20);
-    for (; i + 16 <= length; i += 16) {
-        uint8x16_t value = vld1q_u8(bytes + i);
-        uint8x16_t mask = vandq_u8(vcgeq_u8(value, upperA), vcleq_u8(value, upperZ));
-        value = vaddq_u8(value, vandq_u8(mask, caseBit));
-        vst1q_u8(bytes + i, value);
-    }
-#endif
-    for (; i < length; i++) {
-        uint8_t byte = bytes[i];
-        if (byte >= 'A' && byte <= 'Z') bytes[i] = (uint8_t)(byte + ('a' - 'A'));
-    }
-}
-
 // Copies an ASCII-only string into dst (capacity == string.length). Returns NO
 // for any non-ASCII content; UTF-8 expands every non-ASCII UTF-16 unit, so a
 // full conversion cannot fit in that capacity.
@@ -394,140 +295,67 @@ static BOOL tf_history_ascii_bytes(NSString * _Nullable string, uint8_t *dst, NS
     return YES;
 }
 
-static BOOL tf_history_build_ascii_haystack(TFHistoryEntry *entry,
-                                            uint8_t *dst,
-                                            NSUInteger capacity,
-                                            NSUInteger *outLength) {
-    NSString *text = entry.text ?: @"";
-    NSString *appName = entry.appName ?: @"";
-    NSString *bundleIdentifier = entry.bundleIdentifier ?: @"";
-    NSUInteger textLength = text.length;
-    NSUInteger appNameLength = appName.length;
-    NSUInteger bundleLength = bundleIdentifier.length;
-    if (textLength > NSUIntegerMax - appNameLength ||
-        textLength + appNameLength > NSUIntegerMax - bundleLength) {
-        return NO;
+static void tf_history_lowercase(uint8_t *bytes, NSUInteger length) {
+    for (NSUInteger i = 0; i < length; i++) {
+        uint8_t c = bytes[i];
+        bytes[i] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
     }
-    NSUInteger total = textLength + appNameLength + bundleLength;
-    if (total > NSUIntegerMax - 2) return NO;
-    total += 2;
-    if (total > capacity) return NO;
+}
 
-    NSUInteger offset = 0;
+// Reuse one row-sized buffer per query. Only ASCII rows and terms can use
+// byte comparisons without losing width or diacritic equivalence.
+static NSUInteger tf_history_fold_entry(TFHistoryEntry *entry, NSMutableData *scratch) {
+    NSString *text = entry.text, *app = entry.appName, *bundle = entry.bundleIdentifier;
+    NSUInteger length = text.length + app.length + bundle.length + 2;
+    if (scratch.length < length) scratch.length = length;
+    uint8_t *bytes = scratch.mutableBytes;
     NSUInteger used = 0;
-    if (!tf_history_ascii_bytes(text, dst + offset, &used)) return NO;
+    if (!tf_history_ascii_bytes(text, bytes, &used)) return 0;
+    NSUInteger offset = used;
+    bytes[offset++] = ' ';
+    if (!tf_history_ascii_bytes(app, bytes + offset, &used)) return 0;
     offset += used;
-    dst[offset++] = ' ';
-    if (!tf_history_ascii_bytes(appName, dst + offset, &used)) return NO;
-    offset += used;
-    dst[offset++] = ' ';
-    if (!tf_history_ascii_bytes(bundleIdentifier, dst + offset, &used)) return NO;
-    offset += used;
-    tf_history_ascii_lowercase(dst, offset);
-    *outLength = offset;
-    return YES;
+    bytes[offset++] = ' ';
+    if (!tf_history_ascii_bytes(bundle, bytes + offset, &used)) return 0;
+    tf_history_lowercase(bytes, length);
+    return length;
 }
 
-static BOOL tf_history_bytes_contains(const uint8_t *haystack,
-                                      NSUInteger haystackLength,
-                                      const uint8_t *needle,
-                                      NSUInteger needleLength) {
-    if (needleLength == 0) return YES;
-    if (needleLength > haystackLength) return NO;
-    const uint8_t *cursor = haystack;
-    const uint8_t *limit = haystack + haystackLength - needleLength + 1;
-    uint8_t first = needle[0];
-    while (cursor < limit) {
-        const uint8_t *found = memchr(cursor, first, (size_t)(limit - cursor));
-        if (found == NULL) return NO;
-        if (needleLength == 1) return YES;
-        if (memcmp(found + 1, needle + 1, (size_t)(needleLength - 1)) == 0) return YES;
-        cursor = found + 1;
+// Scan sparse candidates with memchr. Hand frequent matches to libc
+// after a bounded number of attempts to avoid quadratic prefix comparisons.
+static BOOL tf_history_contains(const uint8_t *row, NSUInteger length, NSData *term) {
+    const uint8_t *needle = term.bytes;
+    NSUInteger size = term.length;
+    for (int i = 0; i < 16 && length >= size; i++) {
+        const uint8_t *found = memchr(row, needle[0], length - size + 1);
+        if (!found) return NO;
+        if (memcmp(found, needle, size) == 0) return YES;
+        length -= (found + 1) - row;
+        row = found + 1;
     }
-    return NO;
+    return length >= size && memmem(row, length, needle, size) != NULL;
 }
 
-static BOOL tf_history_ascii_haystack_matches(const uint8_t *haystack,
-                                              NSUInteger haystackLength,
-                                              const TFHistoryASCIITerm *terms,
-                                              NSUInteger termCount) {
-    for (NSUInteger i = 0; i < termCount; i++) {
-        if (!tf_history_bytes_contains(haystack, haystackLength, terms[i].bytes, terms[i].length)) {
-            return NO;
+static BOOL tf_history_entry_matches(TFHistoryEntry *entry, NSArray<NSString *> *terms,
+                                     NSArray<NSData *> *asciiTerms, NSMutableData *scratch) {
+    if (terms.count == 0) return YES;
+    NSUInteger length = asciiTerms.count ? tf_history_fold_entry(entry, scratch) : 0;
+    if (length) {
+        for (NSData *term in asciiTerms) {
+            if (!tf_history_contains(scratch.bytes, length, term)) return NO;
         }
+        return YES;
+    }
+    NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@",
+                          entry.text ?: @"",
+                          entry.appName ?: @"",
+                          entry.bundleIdentifier ?: @""];
+    NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch;
+    for (NSString *term in terms) {
+        if (term.length == 0) continue;
+        if ([haystack rangeOfString:term options:options].location == NSNotFound) return NO;
     }
     return YES;
-}
-
-static TFHistoryASCIISearchResult tf_history_entry_matches_ascii(TFHistoryEntry *entry,
-                                                                 const TFHistoryASCIITerm *terms,
-                                                                 NSUInteger termCount,
-                                                                 uint8_t **scratchBuffer,
-                                                                 NSUInteger *scratchCapacity) {
-    if (entry->_tfASCIISearchChecked && !entry->_tfASCIISearchEligible) {
-        return TFHistoryASCIISearchResultNonASCII;
-    }
-    NSData *cache = entry->_tfASCIISearchCache;
-    if (cache != nil) {
-        return tf_history_ascii_haystack_matches((const uint8_t *)cache.bytes,
-                                                 cache.length, terms, termCount)
-            ? TFHistoryASCIISearchResultMatch : TFHistoryASCIISearchResultNoMatch;
-    }
-
-    NSString *text = entry.text ?: @"";
-    NSString *appName = entry.appName ?: @"";
-    NSString *bundleIdentifier = entry.bundleIdentifier ?: @"";
-    NSUInteger textLength = text.length;
-    NSUInteger appNameLength = appName.length;
-    NSUInteger bundleLength = bundleIdentifier.length;
-    if (textLength > NSUIntegerMax - appNameLength ||
-        textLength + appNameLength > NSUIntegerMax - bundleLength ||
-        textLength + appNameLength + bundleLength > NSUIntegerMax - 2) {
-        entry->_tfASCIISearchChecked = YES;
-        entry->_tfASCIISearchEligible = NO;
-        return TFHistoryASCIISearchResultNonASCII;
-    }
-    NSUInteger total = textLength + appNameLength + bundleLength + 2;
-    BOOL useCache = total <= kTFHistorySearchCacheMaxEntryBytes &&
-        total <= kTFHistorySearchCacheBudgetBytes &&
-        gTFHistorySearchCacheBytes <= kTFHistorySearchCacheBudgetBytes - total;
-
-    uint8_t *buffer = NULL;
-    if (useCache) {
-        buffer = (uint8_t *)malloc(total);
-        if (buffer == NULL) useCache = NO;
-    }
-    if (!useCache) {
-        if (*scratchCapacity < total) {
-            uint8_t *grown = (uint8_t *)realloc(*scratchBuffer, total);
-            if (grown == NULL) return TFHistoryASCIISearchResultNonASCII;
-            *scratchBuffer = grown;
-            *scratchCapacity = total;
-        }
-        buffer = *scratchBuffer;
-    }
-
-    NSUInteger builtLength = 0;
-    if (!tf_history_build_ascii_haystack(entry, buffer, total, &builtLength)) {
-        if (useCache) free(buffer);
-        entry->_tfASCIISearchChecked = YES;
-        entry->_tfASCIISearchEligible = NO;
-        return TFHistoryASCIISearchResultNonASCII;
-    }
-    entry->_tfASCIISearchChecked = YES;
-    entry->_tfASCIISearchEligible = YES;
-
-    if (useCache) {
-        NSData *data = [NSData dataWithBytesNoCopy:buffer length:builtLength freeWhenDone:YES];
-        entry->_tfASCIISearchCache = data;
-        gTFHistorySearchCacheBytes += builtLength;
-        return tf_history_ascii_haystack_matches((const uint8_t *)data.bytes,
-                                                 data.length, terms, termCount)
-            ? TFHistoryASCIISearchResultMatch : TFHistoryASCIISearchResultNoMatch;
-    }
-
-    return tf_history_ascii_haystack_matches(buffer, builtLength, terms, termCount)
-        ? TFHistoryASCIISearchResultMatch : TFHistoryASCIISearchResultNoMatch;
 }
 
 NSArray<TFHistoryEntry *> *tf_history_search(NSString * _Nullable query) {
@@ -541,69 +369,22 @@ NSArray<TFHistoryEntry *> *tf_history_search(NSString * _Nullable query) {
     for (NSString *term in rawTerms) {
         if (term.length > 0) [terms addObject:term];
     }
-    if (terms.count == 0) return [gEntries copy];
-
-    NSUInteger totalTermBytes = 0;
-    BOOL termsAreASCII = YES;
+    NSMutableArray<NSData *> *asciiTerms = [NSMutableArray array];
     for (NSString *term in terms) {
-        NSUInteger length = term.length;
-        if (length > NSUIntegerMax - totalTermBytes) {
-            termsAreASCII = NO;
+        NSMutableData *bytes = [NSMutableData dataWithLength:term.length];
+        NSUInteger used = 0;
+        if (!tf_history_ascii_bytes(term, bytes.mutableBytes, &used)) {
+            [asciiTerms removeAllObjects];
             break;
         }
-        totalTermBytes += length;
+        tf_history_lowercase(bytes.mutableBytes, used);
+        [asciiTerms addObject:bytes];
     }
-    NSMutableData *termData = nil;
-    TFHistoryASCIITerm *asciiTermArray = NULL;
-    NSUInteger asciiTermCount = 0;
-    BOOL useASCIIPath = NO;
-    if (termsAreASCII) {
-        termData = [NSMutableData dataWithLength:totalTermBytes > 0 ? totalTermBytes : 1];
-        asciiTermArray = (TFHistoryASCIITerm *)calloc(terms.count, sizeof(TFHistoryASCIITerm));
-        if (termData != nil && asciiTermArray != NULL) {
-            uint8_t *base = (uint8_t *)termData.mutableBytes;
-            NSUInteger offset = 0;
-            BOOL converted = YES;
-            for (NSString *term in terms) {
-                NSUInteger length = 0;
-                if (!tf_history_ascii_bytes(term, base + offset, &length)) {
-                    converted = NO;
-                    break;
-                }
-                tf_history_ascii_lowercase(base + offset, length);
-                asciiTermArray[asciiTermCount].bytes = base + offset;
-                asciiTermArray[asciiTermCount].length = length;
-                asciiTermCount++;
-                offset += length;
-            }
-            useASCIIPath = converted && asciiTermCount == terms.count;
-        }
-    }
-
+    NSMutableData *scratch = [NSMutableData data];
     NSMutableArray<TFHistoryEntry *> *matches = [NSMutableArray array];
-    if (useASCIIPath) {
-        uint8_t *scratchBuffer = NULL;
-        NSUInteger scratchCapacity = 0;
-        for (TFHistoryEntry *entry in gEntries) {
-            TFHistoryASCIISearchResult result = tf_history_entry_matches_ascii(entry,
-                                                                               asciiTermArray,
-                                                                               asciiTermCount,
-                                                                               &scratchBuffer,
-                                                                               &scratchCapacity);
-            if (result == TFHistoryASCIISearchResultMatch) {
-                [matches addObject:entry];
-            } else if (result == TFHistoryASCIISearchResultNonASCII &&
-                       tf_history_entry_matches(entry, terms)) {
-                [matches addObject:entry];
-            }
-        }
-        free(scratchBuffer);
-    } else {
-        for (TFHistoryEntry *entry in gEntries) {
-            if (tf_history_entry_matches(entry, terms)) [matches addObject:entry];
-        }
+    for (TFHistoryEntry *entry in gEntries) {
+        if (tf_history_entry_matches(entry, terms, asciiTerms, scratch)) [matches addObject:entry];
     }
-    free(asciiTermArray);
     return [matches copy];
 }
 

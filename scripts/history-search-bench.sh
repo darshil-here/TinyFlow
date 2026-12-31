@@ -4,7 +4,7 @@ set -euo pipefail
 # Focused warm history search benchmark.
 # Usage: scripts/history-search-bench.sh [--baseline <git-rev>] [--runs <n>]
 # Generates synthetic fixtures in a temp dir and runs each fixture in a fresh
-# process so q0 measures the first query (including lazy cache construction)
+# process so q0 measures the first query (including scratch allocation)
 # and q1+ measure subsequent different queries.
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
