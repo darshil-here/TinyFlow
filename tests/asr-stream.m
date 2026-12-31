@@ -13,6 +13,7 @@
  * - Invalid arguments, missing/corrupt model, invalid stream handles
  * - Silence produces no preview text and is safe to finish/free repeatedly
  * - Synthetic speech produces partial/committed callbacks and final streaming text
+ * - Freeing a live stream without finish (discard/cancel path) is safe
  * - Context biasing argument is accepted
  * - Final full-context tf_asr_transcribe_pcm() still matches the saved baseline
  *   exactly before and after a live stream, and tf_asr_preload() still works
@@ -250,6 +251,43 @@ static void test_speech_stream(NSString *modelPath, const float *samples, size_t
            (unsigned long)partialUpdates);
 }
 
+static void test_discard_stream(NSString *modelPath, const float *samples, size_t count) {
+    __block NSUInteger updateCalls = 0;
+    int32_t err = 99;
+    tf_asr_stream *stream = tf_asr_stream_start(
+        modelPath.fileSystemRepresentation,
+        "en",
+        NULL,
+        ^(NSString *committed, NSString *partial) {
+            (void)committed;
+            (void)partial;
+            updateCalls++;
+        },
+        &err
+    );
+    require(stream != NULL && err == 0, "Discard stream must start.");
+
+    size_t offset = 0;
+    while (offset < count) {
+        size_t remaining = count - offset;
+        size_t chunk = remaining < 1024u ? remaining : 1024u;
+        require(tf_asr_stream_push(stream, samples + offset, chunk) == 0,
+                "Discard stream chunk push must succeed.");
+        offset += chunk;
+    }
+
+    /* Cancel/stop teardown frees the preview stream without finishing it. */
+    tf_asr_stream_free(stream);
+    tf_asr_stream_free(stream); /* repeated free is a safe no-op */
+    NSUInteger callsAfterFree = updateCalls;
+    require(tf_asr_stream_push(stream, samples, 1) == -1,
+            "Push on a freed stream must return -1.");
+    require(tf_asr_stream_finish(stream) == -1,
+            "Finish on a freed stream must return -1.");
+    require(updateCalls == callsAfterFree,
+            "Freeing a discarded stream must not emit callbacks.");
+}
+
 static NSData *transcribe_full_context(NSString *modelPath, const float *samples, size_t count) {
     const size_t capacity = 256u * 1024u;
     uint8_t *out = malloc(capacity);
@@ -292,6 +330,7 @@ int main(int argc, char **argv) {
 
         test_silence_stream(modelPath, silence, silenceCount);
         test_speech_stream(modelPath, speech, speechCount);
+        test_discard_stream(modelPath, speech, speechCount);
 
         require(tf_asr_preload(modelPath.fileSystemRepresentation) == 0,
                 "tf_asr_preload must still work after a freed stream.");

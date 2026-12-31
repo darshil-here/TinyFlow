@@ -98,7 +98,7 @@ static void tf_perform_dictation_toggle(void);
 static void tf_perform_escape_cancel(void);
 static void tf_sync_escape_hotkey(void);
 static void tf_sync_escape_hotkey_for_active(BOOL active);
-static void tf_detach_preview(TFCaptureContext *ctx, BOOL finish);
+static void tf_detach_preview(TFCaptureContext *ctx);
 
 #pragma mark - State & Event Helpers
 
@@ -1326,7 +1326,7 @@ dispatch_queue_t tf_history_asr_queue(void) {
         active.recordedPCM = nil;
         [active.capture cancel];
         active.capture = nil;
-        tf_detach_preview(active, NO);
+        tf_detach_preview(active);
     }
     tf_audio_shutdown();
     gReadyDelivery.recordedPCM = nil;
@@ -1405,14 +1405,12 @@ static NSString *tf_microphone_no_audio_message(void) {
 @property (nonatomic, copy) NSString *committed;
 @property (nonatomic, copy) NSString *partial;
 @property (nonatomic, assign) BOOL started;
-@property (nonatomic, assign) BOOL finished;
 @property (nonatomic, assign) BOOL uiDispatchScheduled;
 @property (nonatomic, assign) NSTimeInterval lastUIDispatchTime;
 @property (nonatomic, strong, nullable) NSMutableArray<NSData *> *pendingChunks;
 @property (atomic, assign) BOOL cancelled;
 - (void)startOnAsrQueue;
 - (void)pushChunkOnAsrQueue:(NSData *)chunk;
-- (void)finishOnAsrQueue;
 - (void)discardOnAsrQueue;
 @end
 
@@ -1528,22 +1526,6 @@ static NSString *tf_microphone_no_audio_message(void) {
     [self pushChunkToStream:chunk];
 }
 
-- (void)finishOnAsrQueue {
-    self.cancelled = YES;
-    self.uiDispatchScheduled = NO;
-    self.pendingChunks = nil;
-    if (self.stream != NULL) {
-        if (!self.finished) {
-            (void)tf_asr_stream_finish(self.stream);
-            self.finished = YES;
-        }
-        tf_asr_stream_free(self.stream);
-        self.stream = NULL;
-    }
-    self.finished = YES;
-    self.started = YES;
-}
-
 - (void)discardOnAsrQueue {
     self.cancelled = YES;
     self.uiDispatchScheduled = NO;
@@ -1552,13 +1534,12 @@ static NSString *tf_microphone_no_audio_message(void) {
         tf_asr_stream_free(self.stream);
         self.stream = NULL;
     }
-    self.finished = YES;
     self.started = YES;
 }
 
 @end
 
-static void tf_detach_preview(TFCaptureContext *ctx, BOOL finish) {
+static void tf_detach_preview(TFCaptureContext *ctx) {
     if (ctx == nil) {
         tf_update_live_preview(nil, nil);
         return;
@@ -1569,11 +1550,7 @@ static void tf_detach_preview(TFCaptureContext *ctx, BOOL finish) {
         preview.cancelled = YES;
         if (gAsrQueue != nil) {
             dispatch_async(gAsrQueue, ^{
-                if (finish) {
-                    [preview finishOnAsrQueue];
-                } else {
-                    [preview discardOnAsrQueue];
-                }
+                [preview discardOnAsrQueue];
             });
         }
     }
@@ -1592,7 +1569,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
         gActiveCapture = nil;
         [old.capture cancel];
         old.capture = nil;
-        tf_detach_preview(old, NO);
+        tf_detach_preview(old);
         tf_audio_other_audio_end();
     }
 
@@ -1632,7 +1609,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
                     gActiveCapture = nil;
                     [failedCtx.capture cancel];
                     failedCtx.capture = nil;
-                    tf_detach_preview(failedCtx, NO);
+                    tf_detach_preview(failedCtx);
                 }
                 gHoldOwnedCapture = NO;
                 gFnSessionSuppressesOverlay = NO;
@@ -1881,7 +1858,7 @@ void tf_cancel_capture(void) {
             ctx.recordedPCM = nil;
             [ctx.capture cancel];
             ctx.capture = nil;
-            tf_detach_preview(ctx, NO);
+            tf_detach_preview(ctx);
         } else {
             tf_update_live_preview(nil, nil);
         }
@@ -1904,8 +1881,9 @@ void tf_finish_capture(void) {
             ctx.generation = generation;
         }
         tf_audio_other_audio_end();
-        /* Finish/free the live preview stream on gAsrQueue before final transcription. */
-        tf_detach_preview(ctx, YES);
+        /* Discard/free the live preview stream on gAsrQueue before final
+         * full-context transcription; the preview is never used after stop. */
+        tf_detach_preview(ctx);
 
         if (ctx == nil || pcmData == nil) {
             gLastErrorDetail = @"No recorded audio available.";
