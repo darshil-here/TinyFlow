@@ -85,6 +85,7 @@ enum {
 #define TF_MAX_CONTEXT_BYTES      (64u * 1024u)
 #define TF_MAX_JSON_BYTES         (1u * 1024u * 1024u)
 #define TF_MAX_JSON_PIECES        100000u
+#define TF_MAX_STREAM_TEXT_BYTES  (1u * 1024u * 1024u)
 #define TF_PCM_CHUNK_FRAMES       4096u
 #define TF_ASR_SAMPLE_RATE        16000.0
 #define TF_MAX_THREADS            4u
@@ -111,6 +112,28 @@ static tf_file_sig gCachedVadSig;
 static double gEvictDeadlineSec = 0.0;
 static dispatch_queue_t gEvictQueue = nil;
 static dispatch_source_t gEvictTimer = nil;
+static size_t gActiveStreamCount = 0;
+
+typedef struct tf_asr_stream {
+    void *state;
+    struct tf_asr_stream *next;
+} tf_asr_stream;
+
+static tf_asr_stream *gStreamHead = NULL;
+
+@interface _TFAsrStreamState : NSObject
+@property (nonatomic, assign) tinyasr_session *session;
+@property (nonatomic, strong) NSMutableString *committed;
+@property (nonatomic, strong) NSMutableString *partial;
+@property (nonatomic, copy, nullable) TFAsrStreamUpdate onUpdate;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL activeCounted;
+@end
+
+@implementation _TFAsrStreamState
+@end
+
+static void cancel_model_eviction_locked(void);
 
 static double tf_monotonic_sec(void) {
     struct timespec ts;
@@ -171,6 +194,10 @@ static void schedule_model_eviction_locked(void) {
     if (gCachedModel == NULL) {
         return;
     }
+    if (gActiveStreamCount > 0) {
+        cancel_model_eviction_locked();
+        return;
+    }
     gEvictDeadlineSec = tf_monotonic_sec() + (double)TF_MODEL_IDLE_TTL_SECONDS;
     if (gEvictQueue == nil) {
         gEvictQueue = dispatch_queue_create("com.tinyflow.asr.evict", DISPATCH_QUEUE_SERIAL);
@@ -182,7 +209,7 @@ static void schedule_model_eviction_locked(void) {
         }
         dispatch_source_set_event_handler(gEvictTimer, ^{
             pthread_mutex_lock(&gModelMutex);
-            if (gCachedModel != NULL && gEvictDeadlineSec > 0.0 &&
+            if (gCachedModel != NULL && gActiveStreamCount == 0 && gEvictDeadlineSec > 0.0 &&
                 tf_monotonic_sec() >= gEvictDeadlineSec) {
                 free_cached_model_locked();
             }
@@ -230,6 +257,11 @@ static tinyasr_models *acquire_model_locked(const char *model_path,
         return gCachedModel;
     }
 
+    if (gActiveStreamCount > 0) {
+        /* A live stream owns the cached model; never free it out from under the session. */
+        return NULL;
+    }
+
     cancel_model_eviction_locked();
     free_cached_model_locked();
 
@@ -268,19 +300,11 @@ static int context_has_non_whitespace(const char *context, size_t len) {
     return 0;
 }
 
-static int append_words_json(const char *json, NSMutableString *transcript, size_t max_utf8_bytes) {
-    size_t len = strnlen(json, TF_MAX_JSON_BYTES + 1u);
-    if (len > TF_MAX_JSON_BYTES) {
+static int append_word_array(NSArray *items, NSMutableString *transcript, size_t max_utf8_bytes) {
+    if (![items isKindOfClass:[NSArray class]]) {
         return TF_ASR_ERR_OUTPUT_PARSE;
     }
-    NSData *data = [NSData dataWithBytesNoCopy:(void *)json length:len freeWhenDone:NO];
-    NSError *err = nil;
-    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
-    if (parsed == nil || ![parsed isKindOfClass:[NSArray class]]) {
-        return TF_ASR_ERR_OUTPUT_PARSE;
-    }
-
-    for (id item in (NSArray *)parsed) {
+    for (id item in items) {
         if (![item isKindOfClass:[NSDictionary class]]) {
             return TF_ASR_ERR_OUTPUT_PARSE;
         }
@@ -304,6 +328,103 @@ static int append_words_json(const char *json, NSMutableString *transcript, size
         [transcript appendString:word];
         if ([transcript lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > max_utf8_bytes) {
             return TF_ASR_ERR_OUTPUT_TOO_SMALL;
+        }
+    }
+    return 0;
+}
+
+static int append_words_json(const char *json, NSMutableString *transcript, size_t max_utf8_bytes) {
+    size_t len = strnlen(json, TF_MAX_JSON_BYTES + 1u);
+    if (len > TF_MAX_JSON_BYTES) {
+        return TF_ASR_ERR_OUTPUT_PARSE;
+    }
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)json length:len freeWhenDone:NO];
+    NSError *err = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (parsed == nil || ![parsed isKindOfClass:[NSArray class]]) {
+        return TF_ASR_ERR_OUTPUT_PARSE;
+    }
+    return append_word_array((NSArray *)parsed, transcript, max_utf8_bytes);
+}
+
+static int apply_stream_events_json(const char *json,
+                                    NSMutableString *committed,
+                                    NSMutableString *partial,
+                                    size_t max_utf8_bytes) {
+    if (json == NULL) {
+        return 0;
+    }
+    size_t len = strnlen(json, TF_MAX_JSON_BYTES + 1u);
+    if (len > TF_MAX_JSON_BYTES) {
+        return TF_ASR_ERR_OUTPUT_PARSE;
+    }
+    if (len == 0u) {
+        return 0;
+    }
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)json length:len freeWhenDone:NO];
+    NSError *err = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (parsed == nil || ![parsed isKindOfClass:[NSArray class]]) {
+        return TF_ASR_ERR_OUTPUT_PARSE;
+    }
+
+    for (id item in (NSArray *)parsed) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            return TF_ASR_ERR_OUTPUT_PARSE;
+        }
+        NSDictionary *event = (NSDictionary *)item;
+        id rawType = event[@"type"];
+        if (![rawType isKindOfClass:[NSString class]]) {
+            return TF_ASR_ERR_OUTPUT_PARSE;
+        }
+        NSString *type = (NSString *)rawType;
+        if ([type isEqualToString:@"commit"]) {
+            id words = event[@"words"];
+            if (![words isKindOfClass:[NSArray class]]) {
+                return TF_ASR_ERR_OUTPUT_PARSE;
+            }
+            int rc = append_word_array((NSArray *)words, committed, max_utf8_bytes);
+            if (rc != 0) {
+                return rc;
+            }
+        } else if ([type isEqualToString:@"replace"]) {
+            id words = event[@"words"];
+            if (![words isKindOfClass:[NSArray class]]) {
+                return TF_ASR_ERR_OUTPUT_PARSE;
+            }
+            NSMutableString *replacement = [NSMutableString string];
+            int rc = append_word_array((NSArray *)words, replacement, max_utf8_bytes);
+            if (rc != 0) {
+                return rc;
+            }
+            [committed setString:replacement];
+        } else if ([type isEqualToString:@"partial"]) {
+            NSMutableString *nextPartial = [NSMutableString string];
+            id open = event[@"open"];
+            id tail = event[@"tail"];
+            if (open != nil) {
+                if (![open isKindOfClass:[NSArray class]]) {
+                    return TF_ASR_ERR_OUTPUT_PARSE;
+                }
+                int rc = append_word_array((NSArray *)open, nextPartial, max_utf8_bytes);
+                if (rc != 0) {
+                    return rc;
+                }
+            }
+            if (tail != nil) {
+                if (![tail isKindOfClass:[NSArray class]]) {
+                    return TF_ASR_ERR_OUTPUT_PARSE;
+                }
+                int rc = append_word_array((NSArray *)tail, nextPartial, max_utf8_bytes);
+                if (rc != 0) {
+                    return rc;
+                }
+            }
+            [partial setString:nextPartial];
+        } else if ([type isEqualToString:@"eou"]) {
+            /* End-of-turn metadata does not change displayed text. */
+        } else {
+            /* Ignore unknown future event types safely. */
         }
     }
     return 0;
@@ -731,5 +852,316 @@ int32_t tf_asr_transcribe(const char *model_path,
 
         ExtAudioFileDispose(audioFile);
         return result;
+    }
+}
+
+#pragma mark - Live Streaming Session
+
+static BOOL stream_is_registered_locked(tf_asr_stream *stream) {
+    for (tf_asr_stream *s = gStreamHead; s != NULL; s = s->next) {
+        if (s == stream) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void stream_register_locked(tf_asr_stream *stream) {
+    stream->next = gStreamHead;
+    gStreamHead = stream;
+}
+
+static BOOL stream_unregister_locked(tf_asr_stream *stream) {
+    tf_asr_stream **pp = &gStreamHead;
+    while (*pp != NULL) {
+        if (*pp == stream) {
+            *pp = stream->next;
+            return YES;
+        }
+        pp = &(*pp)->next;
+    }
+    return NO;
+}
+
+tf_asr_stream *tf_asr_stream_start(const char * _Nullable model_path,
+                                   const char * _Nullable language,
+                                   const char * _Nullable context,
+                                   TFAsrStreamUpdate _Nullable on_update,
+                                   int32_t * _Nullable out_error) {
+    if (out_error != NULL) {
+        *out_error = 0;
+    }
+    if (model_path == NULL || model_path[0] == '\0' ||
+        language == NULL || language[0] == '\0' || strnlen(language, 64) == 64 ||
+        (context != NULL && strnlen(context, TF_MAX_CONTEXT_BYTES + 1u) > TF_MAX_CONTEXT_BYTES)) {
+        if (out_error != NULL) {
+            *out_error = TF_ASR_ERR_INVALID_ARG;
+        }
+        return NULL;
+    }
+
+    @autoreleasepool {
+        NSString *vadStr = nil;
+        tf_file_sig modelSig;
+        tf_file_sig vadSig;
+        int pathRC = resolve_model_paths(model_path, &vadStr, &modelSig, &vadSig);
+        if (pathRC != 0) {
+            if (out_error != NULL) {
+                *out_error = pathRC;
+            }
+            return NULL;
+        }
+
+        const char *vad_path = [vadStr fileSystemRepresentation];
+        if (vad_path == NULL) {
+            if (out_error != NULL) {
+                *out_error = TF_ASR_ERR_INVALID_ARG;
+            }
+            return NULL;
+        }
+
+        pthread_mutex_lock(&gModelMutex);
+        tinyasr_models *models = acquire_model_locked(model_path, vad_path, &modelSig, &vadSig);
+        if (models == NULL) {
+            schedule_model_eviction_locked();
+            pthread_mutex_unlock(&gModelMutex);
+            if (out_error != NULL) {
+                *out_error = TF_ASR_ERR_MODEL_LOAD;
+            }
+            return NULL;
+        }
+
+        char err[256];
+        err[0] = '\0';
+        tinyasr_session *session = tinyasr_session_new(models, language, NULL, 0u, 0, err, sizeof(err));
+        if (session == NULL) {
+            schedule_model_eviction_locked();
+            pthread_mutex_unlock(&gModelMutex);
+            if (out_error != NULL) {
+                *out_error = TF_ASR_ERR_MODEL_LOAD;
+            }
+            return NULL;
+        }
+
+        if (context != NULL) {
+            size_t ctx_len = strnlen(context, TF_MAX_CONTEXT_BYTES + 1u);
+            if (ctx_len > 0u && ctx_len <= TF_MAX_CONTEXT_BYTES &&
+                context_has_non_whitespace(context, ctx_len)) {
+                tinyasr_session_set_context(session, context, NULL, NULL, 0.0f);
+            }
+        }
+
+        _TFAsrStreamState *state = [[_TFAsrStreamState alloc] init];
+        state.session = session;
+        state.committed = [NSMutableString string];
+        state.partial = [NSMutableString string];
+        state.onUpdate = on_update;
+        state.finished = NO;
+        state.activeCounted = YES;
+
+        tf_asr_stream *stream = (tf_asr_stream *)calloc(1u, sizeof(tf_asr_stream));
+        if (stream == NULL) {
+            state.session = NULL;
+            tinyasr_session_free(session);
+            schedule_model_eviction_locked();
+            pthread_mutex_unlock(&gModelMutex);
+            if (out_error != NULL) {
+                *out_error = TF_ASR_ERR_MODEL_LOAD;
+            }
+            return NULL;
+        }
+        stream->state = (__bridge_retained void *)state;
+        gActiveStreamCount++;
+        cancel_model_eviction_locked();
+        stream_register_locked(stream);
+        pthread_mutex_unlock(&gModelMutex);
+        return stream;
+    }
+}
+
+int32_t tf_asr_stream_push(tf_asr_stream *stream,
+                           const float * _Nullable samples,
+                           size_t sample_count) {
+    if (stream == NULL) {
+        return TF_ASR_ERR_INVALID_ARG;
+    }
+    if (sample_count > 0u && samples == NULL) {
+        return TF_ASR_ERR_INVALID_ARG;
+    }
+    if (sample_count > TF_MAX_WAV_FRAMES) {
+        return TF_ASR_ERR_WAV_READ;
+    }
+
+    @autoreleasepool {
+        TFAsrStreamUpdate callback = nil;
+        NSString *committedCopy = nil;
+        NSString *partialCopy = nil;
+        BOOL shouldNotify = NO;
+        int32_t result = 0;
+
+        pthread_mutex_lock(&gModelMutex);
+        if (!stream_is_registered_locked(stream)) {
+            pthread_mutex_unlock(&gModelMutex);
+            return TF_ASR_ERR_INVALID_ARG;
+        }
+        _TFAsrStreamState *state = (__bridge _TFAsrStreamState *)stream->state;
+        if (state == nil || state.session == NULL || state.finished) {
+            pthread_mutex_unlock(&gModelMutex);
+            return TF_ASR_ERR_INVALID_ARG;
+        }
+        if (sample_count == 0u) {
+            pthread_mutex_unlock(&gModelMutex);
+            return 0;
+        }
+
+        NSMutableString *newCommitted = [state.committed mutableCopy];
+        NSMutableString *newPartial = [state.partial mutableCopy];
+        size_t offset = 0u;
+        while (offset < sample_count) {
+            size_t remaining = sample_count - offset;
+            size_t chunk = remaining < TF_PCM_CHUNK_FRAMES ? remaining : TF_PCM_CHUNK_FRAMES;
+            const float *src = samples + offset;
+            BOOL hasBad = NO;
+            for (size_t i = 0u; i < chunk; ++i) {
+                if (!isfinite(src[i])) {
+                    hasBad = YES;
+                    break;
+                }
+            }
+            const char *json = NULL;
+            if (hasBad) {
+                float clean[TF_PCM_CHUNK_FRAMES];
+                for (size_t i = 0u; i < chunk; ++i) {
+                    clean[i] = isfinite(src[i]) ? src[i] : 0.0f;
+                }
+                json = tinyasr_session_push(state.session, clean, chunk);
+            } else {
+                json = tinyasr_session_push(state.session, src, chunk);
+            }
+            if (json != NULL) {
+                int rc = apply_stream_events_json(json, newCommitted, newPartial, TF_MAX_STREAM_TEXT_BYTES);
+                if (rc != 0) {
+                    result = rc;
+                    break;
+                }
+            }
+            offset += chunk;
+        }
+
+        if (result == 0) {
+            BOOL committedChanged = ![newCommitted isEqualToString:state.committed];
+            BOOL partialChanged = ![newPartial isEqualToString:state.partial];
+            if (committedChanged) {
+                [state.committed setString:newCommitted];
+            }
+            if (partialChanged) {
+                [state.partial setString:newPartial];
+            }
+            if ((committedChanged || partialChanged) && state.onUpdate != nil) {
+                shouldNotify = YES;
+                callback = [state.onUpdate copy];
+                committedCopy = [state.committed copy];
+                partialCopy = [state.partial copy];
+            }
+        }
+        pthread_mutex_unlock(&gModelMutex);
+
+        if (shouldNotify && callback != nil) {
+            callback(committedCopy, partialCopy);
+        }
+        return result;
+    }
+}
+
+int32_t tf_asr_stream_finish(tf_asr_stream *stream) {
+    if (stream == NULL) {
+        return TF_ASR_ERR_INVALID_ARG;
+    }
+
+    @autoreleasepool {
+        TFAsrStreamUpdate callback = nil;
+        NSString *committedCopy = nil;
+        BOOL shouldNotify = NO;
+        int32_t result = 0;
+
+        pthread_mutex_lock(&gModelMutex);
+        if (!stream_is_registered_locked(stream)) {
+            pthread_mutex_unlock(&gModelMutex);
+            return TF_ASR_ERR_INVALID_ARG;
+        }
+        _TFAsrStreamState *state = (__bridge _TFAsrStreamState *)stream->state;
+        if (state == nil) {
+            pthread_mutex_unlock(&gModelMutex);
+            return TF_ASR_ERR_INVALID_ARG;
+        }
+        if (state.finished) {
+            pthread_mutex_unlock(&gModelMutex);
+            return 0;
+        }
+        state.finished = YES;
+
+        NSMutableString *newCommitted = [state.committed mutableCopy];
+        NSMutableString *newPartial = [state.partial mutableCopy];
+        if (state.session != NULL) {
+            const char *json = tinyasr_session_finish(state.session);
+            if (json != NULL) {
+                int rc = apply_stream_events_json(json, newCommitted, newPartial, TF_MAX_STREAM_TEXT_BYTES);
+                if (rc != 0) {
+                    result = rc;
+                }
+            }
+        }
+
+        /* Clear any tentative partial on finish; keep final committed text. */
+        BOOL committedChanged = ![newCommitted isEqualToString:state.committed];
+        BOOL partialChanged = (state.partial.length > 0);
+        if (result == 0 && committedChanged) {
+            [state.committed setString:newCommitted];
+        }
+        if (state.partial.length > 0) {
+            [state.partial setString:@""];
+        }
+        if (result == 0 && (committedChanged || partialChanged) && state.onUpdate != nil) {
+            shouldNotify = YES;
+            callback = [state.onUpdate copy];
+            committedCopy = [state.committed copy];
+        }
+        pthread_mutex_unlock(&gModelMutex);
+
+        if (shouldNotify && callback != nil) {
+            callback(committedCopy, @"");
+        }
+        return result;
+    }
+}
+
+void tf_asr_stream_free(tf_asr_stream *stream) {
+    if (stream == NULL) {
+        return;
+    }
+    @autoreleasepool {
+        pthread_mutex_lock(&gModelMutex);
+        if (!stream_unregister_locked(stream)) {
+            pthread_mutex_unlock(&gModelMutex);
+            return;
+        }
+        _TFAsrStreamState *state = (__bridge_transfer _TFAsrStreamState *)stream->state;
+        stream->state = NULL;
+        if (state != nil) {
+            if (state.session != NULL) {
+                tinyasr_session_free(state.session);
+                state.session = NULL;
+            }
+            state.onUpdate = nil;
+            if (state.activeCounted) {
+                state.activeCounted = NO;
+                if (gActiveStreamCount > 0u) {
+                    gActiveStreamCount--;
+                }
+            }
+        }
+        schedule_model_eviction_locked();
+        pthread_mutex_unlock(&gModelMutex);
+        free(stream);
     }
 }

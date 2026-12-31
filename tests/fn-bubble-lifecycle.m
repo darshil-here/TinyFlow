@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "tinyflow-ui.h"
 #include "../native/paste.h"
@@ -40,6 +41,7 @@ static BOOL gTestTapDoubleTapEnabled = YES;
 static NSUInteger gTestResetGestureCalls = 0;
 static BOOL gTestAutoPastePref = NO;
 static BOOL gTestModelInstalled = YES;
+static NSString *gTestModelPath = nil;
 static NSUInteger gShowSetupCalls = 0;
 static BOOL gTestDeferMicRequest = NO;
 static void (^gTestPendingMicHandler)(BOOL granted) = nil;
@@ -50,6 +52,30 @@ static BOOL gTestSoundEffects = NO;
 static NSUInteger gTestSoundPlayCalls = 0;
 static NSUInteger gTestSoundStopCalls = 0;
 static NSString *gTestLastSoundName = nil;
+
+static int gTestStreamDummy = 1;
+static NSUInteger gTestStreamStartCalls = 0;
+static NSUInteger gTestStreamPushCalls = 0;
+static NSUInteger gTestStreamPushFrames = 0;
+static float gTestStreamFirstSample = 0.0f;
+static NSUInteger gTestStreamFinishCalls = 0;
+static NSUInteger gTestStreamFreeCalls = 0;
+static NSString *gTestStreamLastModel = nil;
+static NSString *gTestStreamLastLanguage = nil;
+static NSString *gTestStreamLastContext = nil;
+static TFAsrStreamUpdate gTestStreamUpdate = nil;
+static BOOL gTestStreamStartShouldFail = NO;
+static int gTestAsrSeqCounter = 0;
+static int gTestStreamFinishSeq = 0;
+static int gTestStreamFreeSeq = 0;
+static int gTestPcmSeq = 0;
+static NSUInteger gTestPcmTranscribeCalls = 0;
+static NSUInteger gTestPcmSampleCount = 0;
+static NSString *gTestPcmTranscript = nil;
+static NSUInteger gTestPreviewUpdateCalls = 0;
+static NSString *gTestPreviewLastCommitted = nil;
+static NSString *gTestPreviewLastPartial = nil;
+static NSMutableArray<NSString *> *gTestPreviewHistory = nil;
 
 static NSUInteger gOverlayCallCount = 0;
 static uint32_t gLastOverlayStatus = TF_READY;
@@ -210,8 +236,18 @@ uint32_t tf_dispatch(uint32_t state, uint32_t event) {
 }
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { return @[]; }
 int32_t tf_asr_transcribe_pcm(const char *m, const char *l, const char *c, const float *s, size_t n, uint8_t *o, size_t cap) {
-    (void)m; (void)l; (void)c; (void)s; (void)n; (void)o; (void)cap;
-    return 0;
+    (void)m; (void)c; (void)s;
+    gTestPcmTranscribeCalls++;
+    gTestPcmSeq = ++gTestAsrSeqCounter;
+    gTestPcmSampleCount = n;
+    (void)l;
+    if (o != NULL && cap > 0) o[0] = '\0';
+    if (gTestPcmTranscript.length == 0) return 0;
+    NSData *data = [gTestPcmTranscript dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > cap) return -8;
+    memcpy(o, data.bytes, data.length);
+    if (data.length < cap) o[data.length] = '\0';
+    return (int32_t)data.length;
 }
 int32_t tf_asr_preload(const char *model_path) {
     if (gTestPreloadGate != nil) {
@@ -221,11 +257,54 @@ int32_t tf_asr_preload(const char *model_path) {
     gTestPreloadPath = model_path != NULL ? [NSString stringWithUTF8String:model_path] : nil;
     return 0;
 }
+tf_asr_stream *tf_asr_stream_start(const char *model_path, const char *language, const char *context,
+                                   TFAsrStreamUpdate on_update, int32_t *out_error) {
+    gTestStreamStartCalls++;
+    gTestStreamLastModel = model_path != NULL ? [NSString stringWithUTF8String:model_path] : nil;
+    gTestStreamLastLanguage = language != NULL ? [NSString stringWithUTF8String:language] : nil;
+    gTestStreamLastContext = context != NULL ? [NSString stringWithUTF8String:context] : nil;
+    if (gTestStreamStartShouldFail) {
+        if (out_error != NULL) *out_error = -3;
+        return NULL;
+    }
+    if (out_error != NULL) *out_error = 0;
+    gTestStreamUpdate = [on_update copy];
+    return (tf_asr_stream *)&gTestStreamDummy;
+}
+int32_t tf_asr_stream_push(tf_asr_stream *stream, const float *samples, size_t sample_count) {
+    (void)stream;
+    gTestStreamPushCalls++;
+    gTestStreamPushFrames += sample_count;
+    if (samples != NULL && sample_count > 0 && gTestStreamPushCalls == 1) {
+        gTestStreamFirstSample = samples[0];
+    }
+    return 0;
+}
+int32_t tf_asr_stream_finish(tf_asr_stream *stream) {
+    (void)stream;
+    gTestStreamFinishCalls++;
+    gTestStreamFinishSeq = ++gTestAsrSeqCounter;
+    return 0;
+}
+void tf_asr_stream_free(tf_asr_stream *stream) {
+    (void)stream;
+    gTestStreamFreeCalls++;
+    gTestStreamFreeSeq = ++gTestAsrSeqCounter;
+}
+void tf_update_live_preview(NSString *committed, NSString *partial) {
+    gTestPreviewUpdateCalls++;
+    gTestPreviewLastCommitted = [committed copy] ?: @"";
+    gTestPreviewLastPartial = [partial copy] ?: @"";
+    if (gTestPreviewHistory != nil) {
+        [gTestPreviewHistory addObject:[NSString stringWithFormat:@"%@|%@",
+                                        gTestPreviewLastCommitted, gTestPreviewLastPartial]];
+    }
+}
 NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
 NSURL *tf_model_url_for_language(NSString *code) {
     (void)code;
-    return gTestModelInstalled ? [NSURL fileURLWithPath:@"/mock/model"] : nil;
+    return gTestModelInstalled ? [NSURL fileURLWithPath:gTestModelPath] : nil;
 }
 NSString *tf_setting_microphone_uid(void) { return @""; }
 uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
@@ -281,6 +360,7 @@ void tf_fn_tap_reset_gesture(void) { gTestResetGestureCalls++; }
 void tf_fn_tap_shutdown(void) { gTestFnTapActive = NO; }
 
 @implementation TFAudioCapture
+@synthesize chunkHandler = _chunkHandler;
 - (BOOL)startWithDeviceUID:(NSString *)u ended:(TFAudioEnded)e error:(NSError **)err {
     (void)u;
     if (!gTestStartShouldSucceed) {
@@ -431,7 +511,16 @@ static void reset_state(void) {
     gHoldOwnedCapture = NO;
     gFnSessionSuppressesOverlay = NO;
     tf_cancel_pending_fn_hold();
-    gActiveCapture = nil;
+    if (gActiveCapture != nil) {
+        gActiveCapture.preview.cancelled = YES;
+        TFCapturePreview *oldPreview = gActiveCapture.preview;
+        if (gAsrQueue != nil && oldPreview != nil) {
+            dispatch_sync(gAsrQueue, ^{
+                [oldPreview discardOnAsrQueue];
+            });
+        }
+        gActiveCapture = nil;
+    }
     gReadyDelivery = nil;
     gLastTranscript = nil;
     gLastOutcomeDetail = nil;
@@ -490,6 +579,28 @@ static void reset_state(void) {
     gTestSoundPlayCalls = 0;
     gTestSoundStopCalls = 0;
     gTestLastSoundName = nil;
+    gTestStreamStartCalls = 0;
+    gTestStreamPushCalls = 0;
+    gTestStreamPushFrames = 0;
+    gTestStreamFirstSample = 0.0f;
+    gTestStreamFinishCalls = 0;
+    gTestStreamFreeCalls = 0;
+    gTestStreamLastModel = nil;
+    gTestStreamLastLanguage = nil;
+    gTestStreamLastContext = nil;
+    gTestStreamUpdate = nil;
+    gTestStreamStartShouldFail = NO;
+    gTestAsrSeqCounter = 0;
+    gTestStreamFinishSeq = 0;
+    gTestStreamFreeSeq = 0;
+    gTestPcmSeq = 0;
+    gTestPcmTranscribeCalls = 0;
+    gTestPcmSampleCount = 0;
+    gTestPcmTranscript = nil;
+    gTestPreviewUpdateCalls = 0;
+    gTestPreviewLastCommitted = nil;
+    gTestPreviewLastPartial = nil;
+    gTestPreviewHistory = [NSMutableArray array];
     gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     gToggleItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
     gCopyLastItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
@@ -767,7 +878,7 @@ static void test_preload_after_capture_start(void) {
     dispatch_semaphore_signal(gTestPreloadGate);
     check(wait_until(1.0, ^BOOL { return gTestPreloadCalls == 1; }),
           "Successful capture start must dispatch tf_asr_preload asynchronously.");
-    check([gTestPreloadPath isEqualToString:@"/mock/model"],
+    check([gTestPreloadPath isEqualToString:gTestModelPath],
           "Preload must use the selected capture model path.");
     gTestPreloadGate = nil;
 
@@ -969,8 +1080,149 @@ static void test_sound_feedback_cues_and_dedupe(void) {
           "Idle launch/menu/settings refreshes must not play sounds.");
 }
 
+static void test_live_preview_chunk_forwarding_and_throttle(void) {
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 1; }),
+          "Live preview setup must reach recording and start one stream.");
+    check([gTestStreamLastModel isEqualToString:gTestModelPath] &&
+          [gTestStreamLastLanguage isEqualToString:@"en"],
+          "Live stream must start with the capture model path and language.");
+    TFAudioCapture *capture = gActiveCapture.capture;
+    check(capture != nil && capture.chunkHandler != nil,
+          "Capture must install a live chunk handler before start.");
+
+    float samples[4] = { 0.25f, -0.5f, 0.125f, 0.0f };
+    NSData *chunk = [NSData dataWithBytes:samples length:sizeof(samples)];
+    capture.chunkHandler(chunk);
+    check(wait_until(1.0, ^BOOL { return gTestStreamPushCalls == 1; }),
+          "Audio chunks must be forwarded to the live stream on gAsrQueue.");
+    check(gTestStreamPushFrames == 4 && fabsf(gTestStreamFirstSample - 0.25f) < 0.0001f,
+          "Forwarded chunk must preserve sample count and values.");
+
+    NSUInteger previewCallsBefore = gTestPreviewUpdateCalls;
+    dispatch_sync(gAsrQueue, ^{
+        for (int i = 1; i <= 5; i++) {
+            if (gTestStreamUpdate != nil) {
+                gTestStreamUpdate([NSString stringWithFormat:@"c%d", i],
+                                  [NSString stringWithFormat:@"p%d", i]);
+            }
+        }
+    });
+    pump(0.01);
+    check(gTestPreviewUpdateCalls == previewCallsBefore + 1 &&
+          [gTestPreviewLastCommitted isEqualToString:@"c1"] &&
+          [gTestPreviewLastPartial isEqualToString:@"p1"],
+          "Rapid live updates must dispatch the first immediately and coalesce the rest.");
+    pump(0.14);
+    check(gTestPreviewUpdateCalls == previewCallsBefore + 2 &&
+          [gTestPreviewLastCommitted isEqualToString:@"c5"] &&
+          [gTestPreviewLastPartial isEqualToString:@"p5"],
+          "Throttled preview must deliver one trailing update with the latest text.");
+
+    NSUInteger pushesBeforeCancel = gTestStreamPushCalls;
+    [gTestPreviewHistory removeAllObjects];
+    tf_perform_escape_cancel();
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY && gTestStreamFreeCalls == 1; }),
+          "Cancel must free the live stream.");
+    check(gTestStreamFinishCalls == 0,
+          "Cancel must discard the live stream without finishing it.");
+    check([gTestPreviewLastCommitted isEqualToString:@""] &&
+          [gTestPreviewLastPartial isEqualToString:@""],
+          "Cancel must clear the live preview.");
+
+    capture.chunkHandler(chunk);
+    dispatch_sync(gAsrQueue, ^{
+        if (gTestStreamUpdate != nil) gTestStreamUpdate(@"LATE", @"chunk");
+    });
+    pump(0.05);
+    check(gTestStreamPushCalls == pushesBeforeCancel,
+          "Late chunks after cancel must be ignored.");
+    check(![gTestPreviewHistory containsObject:@"LATE|chunk"],
+          "Late stream updates after cancel must be ignored.");
+}
+
+static void test_live_preview_generation_guard(void) {
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 1; }),
+          "Generation guard setup must reach recording.");
+    [gTestPreviewHistory removeAllObjects];
+
+    dispatch_sync(gAsrQueue, ^{
+        if (gTestStreamUpdate != nil) gTestStreamUpdate(@"STALE", @"preview");
+    });
+    tf_perform_escape_cancel();
+    pump(0.05);
+    check(![gTestPreviewHistory containsObject:@"STALE|preview"],
+          "Queued preview from a cancelled generation must never appear on screen.");
+    check([gTestPreviewLastCommitted isEqualToString:@""],
+          "Cancelled generation preview must be cleared.");
+    check(wait_until(1.0, ^BOOL { return gTestStreamFreeCalls == 1; }),
+          "Cancelled stream must be freed.");
+
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 2; }),
+          "Next dictation must start a fresh live stream.");
+    dispatch_sync(gAsrQueue, ^{
+        if (gTestStreamUpdate != nil) gTestStreamUpdate(@"NEW", @"preview");
+    });
+    check(wait_until(1.0, ^BOOL { return [gTestPreviewLastCommitted isEqualToString:@"NEW"]; }),
+          "New generation preview must appear after the previous cancellation.");
+    tf_perform_escape_cancel();
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY; }),
+          "Generation guard cleanup cancel must return to Ready.");
+}
+
+static void test_live_preview_finish_cleanup_and_final_pcm(void) {
+    reset_state();
+    gTestPcmTranscript = @"Final from full context";
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 1; }),
+          "Finish cleanup setup must reach recording.");
+    TFAudioCapture *capture = gActiveCapture.capture;
+    float samples[2] = { 0.1f, 0.2f };
+    NSData *chunk = [NSData dataWithBytes:samples length:sizeof(samples)];
+    capture.chunkHandler(chunk);
+    check(wait_until(1.0, ^BOOL { return gTestStreamPushCalls == 1; }),
+          "Preview chunk must reach the stream before stop.");
+    dispatch_sync(gAsrQueue, ^{
+        if (gTestStreamUpdate != nil) gTestStreamUpdate(@"Preview", @"tentative");
+    });
+    check(wait_until(1.0, ^BOOL { return [gTestPreviewLastCommitted isEqualToString:@"Preview"]; }),
+          "Preview must be visible before stop.");
+    NSUInteger pushesBeforeStop = gTestStreamPushCalls;
+
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE && gTestPcmTranscribeCalls == 1; }),
+          "Stop must transcribe final PCM and reach Done.");
+    check(gTestStreamFinishCalls == 1 && gTestStreamFreeCalls == 1,
+          "Stop must finish and free the live stream exactly once.");
+    check(gTestStreamFinishSeq > 0 && gTestStreamFinishSeq < gTestStreamFreeSeq &&
+          gTestStreamFreeSeq < gTestPcmSeq,
+          "Live stream must finish/free on gAsrQueue before final full-context transcription.");
+    check(gTestPcmSampleCount == gTestStopSampleCount,
+          "Final transcription must use the full captured PCM buffer.");
+    check([gTestPreviewLastCommitted isEqualToString:@""] &&
+          [gTestPreviewLastPartial isEqualToString:@""],
+          "Stop must clear the live preview before Transcribing/Done.");
+    check([[TestBubblePasteboard generalPasteboard].lastString isEqualToString:@"Final from full context"],
+          "Delivered transcript must still come from tf_asr_transcribe_pcm, not the live preview.");
+    check(gLastOverlayMode == TF_OVERLAY_STANDARD &&
+          [gLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
+          "Copy fallback standard overlay must win after live preview stop.");
+
+    capture.chunkHandler(chunk);
+    pump(0.05);
+    check(gTestStreamPushCalls == pushesBeforeStop,
+          "Late chunks after stop must be ignored.");
+}
+
 int main(void) {
     @autoreleasepool {
+        gTestModelPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"tf-mock-model-%@.bin", [NSUUID UUID].UUIDString]];
+        [[NSData dataWithBytes:"x" length:1] writeToFile:gTestModelPath atomically:YES];
         [NSApplication sharedApplication];
         test_mode_selection_matrix();
         test_accidental_tap_delay();
@@ -981,6 +1233,9 @@ int main(void) {
         test_preload_after_capture_start();
         test_empty_pcm_failure_recovery_and_async_cancel();
         test_sound_feedback_cues_and_dedupe();
+        test_live_preview_chunk_forwarding_and_throttle();
+        test_live_preview_generation_guard();
+        test_live_preview_finish_cleanup_and_final_pcm();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

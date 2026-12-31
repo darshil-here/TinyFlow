@@ -181,6 +181,19 @@ static BOOL view_contains_text_field(NSView *view) {
     return NO;
 }
 
+static BOOL view_contains_visible_text_field(NSView *view) {
+    if ([view isKindOfClass:[NSTextField class]] && !view.hidden) return YES;
+    for (NSView *sub in view.subviews) {
+        if (view_contains_visible_text_field(sub)) return YES;
+    }
+    return NO;
+}
+
+static CGFloat color_alpha_at(NSAttributedString *attr, NSUInteger index) {
+    NSColor *c = [attr attribute:NSForegroundColorAttributeName atIndex:index effectiveRange:NULL];
+    return c != nil ? c.alphaComponent : -1.0;
+}
+
 static void test_audio_level_bounds(void) {
     check(tf_audio_compute_level(NULL, 0) == 0.0f, "NULL buffer must return 0.0.");
     check(tf_audio_compute_level(NULL, 128) == 0.0f, "NULL buffer with count must return 0.0.");
@@ -246,8 +259,11 @@ static void test_bubble_panel_properties_and_position(void) {
           "Bubble panel must join all Spaces.");
     check((panel.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0,
           "Bubble panel must work over full-screen apps.");
-    check(!view_contains_text_field(panel.contentView),
-          "Fn bubble must contain no text labels.");
+    check(view_contains_text_field(panel.contentView) &&
+          !view_contains_visible_text_field(panel.contentView),
+          "Fn bubble preview label must stay hidden when there is no live preview.");
+    check(gFnBubble.bubbleWidth == kTFBubbleWidth,
+          "Empty live preview must keep the compact 76pt pill width.");
     check(gFnBubble.bubbleState == TFFnBubbleStateListening,
           "Starting state must render the compact listening bubble state.");
     check([[panel accessibilityLabel] isEqualToString:@"TinyFlow listening"],
@@ -675,6 +691,158 @@ static void test_copy_fallback_overlay_and_dwell(void) {
     tf_update_overlay(TF_READY, @"", nil);
 }
 
+static void test_live_preview_bubble_layout_unicode_and_cleanup(void) {
+    gTestReduceMotion = YES;
+    gTestReduceTransparency = NO;
+    gTestIncreaseContrast = NO;
+    gTestAudioLevel = 0.0f;
+
+    tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
+                                TF_OVERLAY_FN_BUBBLE, test_level_provider);
+    check(gFnBubble.active && gFnBubble.bubbleState == TFFnBubbleStateListening,
+          "Recording setup must show the compact listening bubble.");
+    check(gFnBubble.previewLabel.hidden && gFnBubble.bubbleWidth == kTFBubbleWidth,
+          "Empty preview must stay compact and hide the preview label.");
+
+    uint64_t seqBeforePreview = gFnBubble.seq;
+    NSString *announcementBefore = gFnBubble.lastAnnouncement;
+    tf_update_live_preview(@"Hello", @"world");
+    check(!gFnBubble.previewLabel.hidden,
+          "Live preview text must show inside the recording pill.");
+    NSAttributedString *attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string isEqualToString:@"Hello world"],
+          "Live preview must combine committed and tentative partial text.");
+    check(color_alpha_at(attr, 0) > color_alpha_at(attr, attr.length - 1),
+          "Committed preview text must be brighter than tentative partial text.");
+    check(gFnBubble.bubbleWidth > kTFBubbleWidth && gFnBubble.bubbleWidth <= kTFBubbleMaxWidth,
+          "Live preview must widen the pill dynamically within the maximum width.");
+    check(fabs(NSWidth(gFnBubble.lastPlacement.capsuleRect) - gFnBubble.bubbleWidth) <= 0.5,
+          "Bubble placement must use the dynamic preview width.");
+    check([[gFnBubble.panel accessibilityHelp] containsString:@"Hello world"],
+          "Panel accessibility help must expose the live transcript.");
+    check([[gFnBubble.panel accessibilityLabel] isEqualToString:@"TinyFlow listening"],
+          "Panel accessibility label must keep the listening state label.");
+    check(gFnBubble.seq == seqBeforePreview &&
+          [gFnBubble.lastAnnouncement isEqualToString:announcementBefore],
+          "Live preview updates must not replay state announcements or restart the bubble.");
+    check(gFnBubble.previewLabel.alignment == NSTextAlignmentNatural,
+          "Live preview label must use natural alignment for RTL text.");
+    check(gFnBubble.levelTimer != nil && gFnBubble.pollingAudio,
+          "Live preview must not disturb recording waveform polling.");
+
+    /* Dynamic width placement still clamps and keeps the pointer inside the pill. */
+    NSRect screen = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+    NSRect vis = NSMakeRect(0.0, 60.0, 1440.0, 816.0);
+    NSRect rightIcon = NSMakeRect(1420.0, 876.0, 18.0, 24.0);
+    TFFnBubblePlacement wide = tf_compute_bubble_placement_for_width(screen, vis, YES, rightIcon, 320.0);
+    check(fabs(NSWidth(wide.capsuleRect) - 320.0) <= 0.5,
+          "Wide preview placement must use the requested width.");
+    check(NSMaxX(wide.capsuleRect) <= NSMaxX(vis) - kTFBubbleSideMargin + 0.5 &&
+          NSMinX(wide.capsuleRect) >= NSMinX(vis) + kTFBubbleSideMargin - 0.5,
+          "Wide preview bubble must clamp inside the visible frame.");
+    check(wide.hasPointer && fabs(wide.pointerOffsetX) <= 320.0 * 0.5 - kTFBubbleHeight * 0.5,
+          "Wide preview pointer must stay within the flat capsule edge.");
+
+    /* Long preview truncates from the leading side so the latest words remain visible. */
+    NSString *longText = @"one two three four five six seven eight nine ten eleven twelve "
+                         @"thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty latestword";
+    tf_update_live_preview(longText, nil);
+    attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string hasPrefix:@"…"] && [attr.string hasSuffix:@"latestword"],
+          "Long preview must truncate the oldest words and keep the latest speech visible.");
+    check(ceil([attr size].width) <= kTFBubbleMaxWidth - kTFBubbleWaveformWidth - kTFBubbleTextGap - kTFBubbleTextRightPad + 1.0,
+          "Truncated preview must fit inside the maximum text width.");
+    check(gFnBubble.bubbleWidth <= kTFBubbleMaxWidth,
+          "Truncated preview must not exceed the maximum pill width.");
+
+    tf_update_live_preview(longText, @"tail partial");
+    attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string hasSuffix:@"tail partial"] && [attr.string hasPrefix:@"…"],
+          "Truncated committed+partial preview must keep the newest partial words.");
+    NSRange committedTail = [attr.string rangeOfString:@"twenty"];
+    check(committedTail.location != NSNotFound &&
+          color_alpha_at(attr, committedTail.location) > color_alpha_at(attr, attr.length - 1),
+          "Partial tail must remain visually dimmer than committed text after truncation.");
+
+    /* CJK, emoji (including ZWJ sequences), and RTL text remain intact and safe. */
+    NSMutableString *cjk = [NSMutableString string];
+    for (int i = 0; i < 12; i++) [cjk appendString:@"这是一个很长的中文测试句子"];
+    [cjk appendString:@"最新词"];
+    tf_update_live_preview(cjk, nil);
+    attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string hasSuffix:@"最新词"] && [attr.string hasPrefix:@"…"],
+          "CJK preview truncation must keep the latest characters intact.");
+
+    NSString *family = @"👩‍👩‍👧‍👦";
+    NSString *emojiText = [NSString stringWithFormat:@"%@%@%@", longText, @" ", family];
+    tf_update_live_preview(emojiText, nil);
+    attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string hasSuffix:family],
+          "Emoji ZWJ sequence must not be split by preview truncation.");
+    check([attr.string rangeOfString:@"\uFFFD"].location == NSNotFound,
+          "Preview truncation must not introduce replacement characters.");
+
+    NSString *arabic = @"مرحبا هذا اختبار طويل جدا للكتابة من اليمين إلى اليسار كلمة";
+    NSMutableString *rtl = [NSMutableString string];
+    for (int i = 0; i < 8; i++) [rtl appendFormat:@"%@ ", arabic];
+    [rtl appendString:@"آخر"];
+    tf_update_live_preview(rtl, nil);
+    attr = gFnBubble.previewLabel.attributedStringValue;
+    check([attr.string hasSuffix:@"آخر"] && [attr.string hasPrefix:@"…"],
+          "RTL preview truncation must keep the latest logical words intact.");
+    check(attr.length > 0 && [attr.string rangeOfString:@"كلمة"].location != NSNotFound,
+          "RTL preview must preserve Arabic text.");
+
+    /* Increase Contrast strengthens preview text; Reduce Transparency and Dark Mode still apply. */
+    CGFloat normalPrimaryAlpha = color_alpha_at(gFnBubble.previewLabel.attributedStringValue, 0);
+    gTestIncreaseContrast = YES;
+    [gFnBubble applyAccessibility];
+    CGFloat contrastPrimaryAlpha = color_alpha_at(gFnBubble.previewLabel.attributedStringValue, 0);
+    check(contrastPrimaryAlpha >= normalPrimaryAlpha && gFnBubble.borderLayer.lineWidth == 1.5,
+          "Increase Contrast must strengthen preview text and border.");
+    gTestReduceTransparency = YES;
+    [gFnBubble applyAccessibility];
+    check(gFnBubble.blur.hidden && gFnBubble.scrim.fillColor.alphaComponent >= 0.99,
+          "Reduce Transparency must keep the opaque preview bubble background.");
+    check(gFnBubble.blur.appearance.name == NSAppearanceNameDarkAqua,
+          "Preview bubble must keep its dark HUD appearance in Dark Mode.");
+    gTestIncreaseContrast = NO;
+    gTestReduceTransparency = NO;
+    [gFnBubble applyAccessibility];
+
+    /* Stop clears preview immediately; copy-fallback standard overlay still wins. */
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.previewLabel.hidden && gFnBubble.bubbleWidth == kTFBubbleWidth &&
+          gFnBubble.previewDisplay == nil &&
+          ![[gFnBubble.panel accessibilityHelp] containsString:@"Live transcript"],
+          "Transcribing state must clear live preview text and collapse the pill.");
+    check(gFnBubble.waveform.hidden && gFnBubble.bubbleState == TFFnBubbleStateTranscribing,
+          "Transcribing must keep the existing compact glyph state.");
+
+    tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
+                                TF_OVERLAY_FN_BUBBLE, test_level_provider);
+    tf_update_live_preview(@"Stale preview", nil);
+    check(!gFnBubble.previewLabel.hidden, "Preview must show again while recording.");
+    tf_update_overlay_with_mode(TF_DONE, @"Copied — press ⌘V (auto-paste is off).", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gOverlay != nil && gOverlay.panel.isVisible &&
+          [gOverlay.titleLabel.stringValue isEqualToString:@"Copied"],
+          "Copy fallback standard overlay must still win over the preview pill.");
+    check(!gFnBubble.panel.isVisible && gFnBubble.previewDisplay == nil &&
+          gFnBubble.previewLabel.hidden,
+          "Copy fallback must clear and hide the compact preview pill.");
+    tf_update_overlay(TF_READY, @"", nil);
+    [gOverlay hideImmediately];
+
+    tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
+                                TF_OVERLAY_FN_BUBBLE, test_level_provider);
+    check(gFnBubble.previewLabel.hidden && gFnBubble.bubbleWidth == kTFBubbleWidth,
+          "Next dictation must not show stale preview from the previous session.");
+    tf_update_overlay(TF_READY, @"", nil);
+    [gFnBubble hideImmediately];
+}
+
 static void save_bubble_snapshot(NSString *outDir) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -774,6 +942,7 @@ int main(int argc, const char *argv[]) {
         test_rapid_hold_release_interruption();
         test_bubble_states_transcribing_done_and_errors();
         test_reduce_motion_contrast_transparency_and_dark_mode();
+        test_live_preview_bubble_layout_unicode_and_cleanup();
 
         if (argc >= 3 && strcmp(argv[1], "--snapshot") == 0) {
             save_bubble_snapshot([NSString stringWithUTF8String:argv[2]]);

@@ -295,6 +295,21 @@ int32_t tf_asr_preload(const char *model_path) {
     gTestPreloadCalls++;
     return 0;
 }
+tf_asr_stream *tf_asr_stream_start(const char *m, const char *l, const char *c,
+                                   TFAsrStreamUpdate u, int32_t *e) {
+    (void)m; (void)l; (void)c; (void)u;
+    if (e != NULL) *e = -3;
+    return NULL;
+}
+int32_t tf_asr_stream_push(tf_asr_stream *s, const float *p, size_t n) {
+    (void)s; (void)p; (void)n;
+    return -1;
+}
+int32_t tf_asr_stream_finish(tf_asr_stream *s) { (void)s; return -1; }
+void tf_asr_stream_free(tf_asr_stream *s) { (void)s; }
+void tf_update_live_preview(NSString *committed, NSString *partial) {
+    (void)committed; (void)partial;
+}
 NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
 NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
@@ -364,6 +379,7 @@ void tf_fn_tap_reset_gesture(void) {}
 void tf_fn_tap_shutdown(void) {}
 
 @implementation TFAudioCapture
+@synthesize chunkHandler = _chunkHandler;
 - (BOOL)startWithDeviceUID:(NSString *)u ended:(TFAudioEnded)e error:(NSError **)err {
     (void)u; (void)e; (void)err;
     return NO;

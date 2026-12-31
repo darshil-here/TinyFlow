@@ -310,6 +310,17 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc \
 "$tmp/asr-preload" "$preload_dir/model.bin" "$tmp/speech.wav" "$tmp/preload-baseline.txt" baseline
 "$tmp/asr-preload" "$preload_dir/model.bin" "$tmp/speech.wav" "$tmp/preload-baseline.txt" preload
 
+echo "Running live streaming preview regression test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc \
+    -I "$root/include" -I "$asr_cache/include" \
+    "$root/tests/asr-stream.m" "$root/native/asr.m" "$asr_cache/libtinyasr.a" \
+    -framework Foundation -framework AudioToolbox -framework CoreFoundation \
+    -framework CoreAudio -framework AppKit -framework AVFoundation \
+    -framework ApplicationServices -framework Carbon -framework CoreGraphics \
+    -framework CoreMedia -framework QuartzCore -lz \
+    -o "$tmp/asr-stream"
+"$tmp/asr-stream" "$preload_dir/model.bin" "$tmp/speech.wav" "$tmp/silence.wav" "$tmp/preload-baseline.txt"
+
 echo "Running auto-paste decision regression test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
     -I "$root/include" -I "$root/native" \

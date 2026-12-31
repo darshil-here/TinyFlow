@@ -468,6 +468,8 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 @property (nonatomic, strong, nullable) AVAudioConverter *converter;
 @property (nonatomic, strong, nullable) NSMutableData *pcmData;
 @property (nonatomic, copy, nullable) TFAudioEnded endedBlock;
+@property (nonatomic, copy, nullable) TFAudioChunkHandler chunkHandler;
+@property (nonatomic, strong, nullable) dispatch_queue_t chunkQueue;
 @property (nonatomic, copy, nullable) AudioObjectPropertyListenerBlock aliveListener;
 @property (nonatomic, copy, nullable) AudioObjectPropertyListenerBlock defaultListener;
 @property (nonatomic, strong, nullable) id configObserver;
@@ -507,6 +509,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         _converter = converter;
         _pcmData = [[NSMutableData alloc] initWithCapacity:kTFAudioInitialBytes];
         _endedBlock = [ended copy];
+        _chunkQueue = dispatch_queue_create("com.tinyflow.audio.chunks", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -651,6 +654,8 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     NSError *convError = nil;
     AVAudioConverterOutputStatus status = AVAudioConverterOutputStatus_InputRanDry;
     BOOL limitReached = NO;
+    TFAudioChunkHandler handler = _chunkHandler;
+    NSMutableArray<NSData *> *chunkCopies = (handler != nil) ? [NSMutableArray array] : nil;
 
     for (int iter = 0; iter < 8; ++iter) {
         converted.frameLength = 0;
@@ -685,6 +690,12 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
             _currentLevel = tf_audio_compute_level(mono, frameCount);
             size_t appended = tf_audio_append_f32_bounded(_pcmData, mono, frameCount, &limitReached);
             _capturedFrames += (NSUInteger)appended;
+            if (handler != nil && chunkCopies != nil && appended > 0) {
+                NSData *copy = [NSData dataWithBytes:mono length:appended * sizeof(float)];
+                if (copy != nil) {
+                    [chunkCopies addObject:copy];
+                }
+            }
             if (limitReached) {
                 _currentLevel = 0.0f;
                 _ending = YES;
@@ -700,6 +711,18 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     }
 
     os_unfair_lock_unlock(&_lock);
+
+    if (handler != nil && chunkCopies.count > 0) {
+        dispatch_queue_t queue = self.chunkQueue;
+        if (queue == nil) {
+            queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        }
+        for (NSData *chunk in chunkCopies) {
+            dispatch_async(queue, ^{
+                handler(chunk);
+            });
+        }
+    }
 
     if (shouldEnd) {
         [self scheduleEndWithError:asyncError];
@@ -834,6 +857,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     _currentLevel = 0.0f;
     ended = _endedBlock;
     _endedBlock = nil;
+    _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
 
     [self teardownHardware];
@@ -858,6 +882,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     _watchdogToken++;
     _currentLevel = 0.0f;
     _endedBlock = nil;
+    _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
 
     [self teardownHardware];
@@ -882,6 +907,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     _watchdogToken++;
     _currentLevel = 0.0f;
     _endedBlock = nil;
+    _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
 
     [self teardownHardware];
@@ -1011,6 +1037,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
                                                           targetFormat:targetFormat
                                                              converter:converter
                                                                  ended:ended];
+    session.chunkHandler = self.chunkHandler;
     __weak _TFAudioSession *weakSession = session;
 
     session.configObserver = [[NSNotificationCenter defaultCenter]

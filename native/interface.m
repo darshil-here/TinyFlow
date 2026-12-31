@@ -324,6 +324,8 @@ static TFOverlayController *gOverlay = nil;
 static TFFnBubbleController *gFnBubble = nil;
 static uint32_t gLastStatus = TF_READY;
 static NSString *gLastDetail = @"";
+static NSString *gLivePreviewCommitted = @"";
+static NSString *gLivePreviewPartial = @"";
 static uint64_t gSetupSessionToken = 0;
 static uint64_t gSetupCaptureToken = 0;
 static BOOL gSetupAcceptingPractice = NO;
@@ -817,6 +819,7 @@ static NSView *tf_embed_scroll_view(NSView * _Nullable embedded, NSString *fallb
 #pragma mark - Compact Fn-Held Dictation Bubble
 
 static const CGFloat kTFBubbleWidth = 76.0;
+static const CGFloat kTFBubbleMaxWidth = 400.0;
 static const CGFloat kTFBubbleHeight = 28.0;
 static const CGFloat kTFBubblePointerHeight = 5.0;
 static const CGFloat kTFBubblePointerHalfWidth = 5.5;
@@ -826,11 +829,15 @@ static const CGFloat kTFBubbleTopFallbackMargin = 6.0;
 static const CGFloat kTFBubbleSideMargin = 12.0;
 static const CGFloat kTFBubbleBottomMargin = 8.0;
 static const CGFloat kTFBubbleMotionSlide = 4.0;
+static const CGFloat kTFBubbleWaveformWidth = 56.0;
+static const CGFloat kTFBubbleTextGap = 4.0;
+static const CGFloat kTFBubbleTextRightPad = 12.0;
 static const NSTimeInterval kTFBubbleShowDuration = 0.16;
 static const NSTimeInterval kTFBubbleHideDuration = 0.09;
 static const NSTimeInterval kTFBubbleTickInterval = 0.025;
 static const NSTimeInterval kTFBubbleDoneDwell = 1.2;
 static const NSInteger kTFWaveformBarCount = 9;
+static const NSUInteger kTFPreviewTailComposedLimit = 240;
 
 typedef struct {
     NSRect panelFrame;
@@ -840,12 +847,13 @@ typedef struct {
     CGPoint pivot;
 } TFFnBubblePlacement;
 
-static TFFnBubblePlacement tf_compute_bubble_placement(NSRect screenFrame,
-                                                       NSRect visibleFrame,
-                                                       BOOL hasAnchorRect,
-                                                       NSRect anchorRect) {
+static TFFnBubblePlacement tf_compute_bubble_placement_for_width(NSRect screenFrame,
+                                                                 NSRect visibleFrame,
+                                                                 BOOL hasAnchorRect,
+                                                                 NSRect anchorRect,
+                                                                 CGFloat width) {
     TFFnBubblePlacement p;
-    CGFloat w = kTFBubbleWidth;
+    CGFloat w = width > 0.0 ? width : kTFBubbleWidth;
     CGFloat h = kTFBubbleHeight;
     CGFloat ptrH = kTFBubblePointerHeight;
     CGFloat pw = w + kTFBubbleShadowPad * 2.0;
@@ -892,6 +900,14 @@ static TFFnBubblePlacement tf_compute_bubble_placement(NSRect screenFrame,
     p.pointerOffsetX = ptrOffset;
     p.pivot = CGPointMake(w * 0.5 + ptrOffset, h + (validAnchor ? ptrH : 0.0));
     return p;
+}
+
+static TFFnBubblePlacement tf_compute_bubble_placement(NSRect screenFrame,
+                                                       NSRect visibleFrame,
+                                                       BOOL hasAnchorRect,
+                                                       NSRect anchorRect) {
+    return tf_compute_bubble_placement_for_width(screenFrame, visibleFrame,
+                                                 hasAnchorRect, anchorRect, kTFBubbleWidth);
 }
 
 static CGPathRef tf_bubble_path(CGFloat w, CGFloat h, BOOL hasPointer, CGFloat pointerOffsetX) {
@@ -976,6 +992,180 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
         case TFFnBubbleStateDone:         return @"Done";
         default:                          return @"";
     }
+}
+
+static NSString *tf_preview_single_line(NSString * _Nullable text) {
+    if (text.length == 0) return @"";
+    NSString *s = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    return s;
+}
+
+static NSString *tf_preview_tail_composed(NSString * _Nullable text, NSUInteger maxComposed) {
+    if (text.length == 0 || maxComposed == 0) return @"";
+    if (text.length <= maxComposed) return text;
+    NSUInteger count = 0;
+    NSUInteger idx = text.length;
+    while (idx > 0 && count < maxComposed) {
+        NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:idx - 1];
+        if (r.length == 0) break;
+        idx = r.location;
+        count++;
+    }
+    return [text substringFromIndex:idx];
+}
+
+static void tf_preview_segments(NSString * _Nullable committed,
+                                NSString * _Nullable partial,
+                                NSString * _Nullable * _Nullable outCommitted,
+                                NSString * _Nullable * _Nullable outPartial,
+                                BOOL * _Nullable outNeedsSpace) {
+    NSString *c = tf_preview_tail_composed(tf_preview_single_line(committed), kTFPreviewTailComposedLimit);
+    NSString *p = tf_preview_tail_composed(tf_preview_single_line(partial), kTFPreviewTailComposedLimit);
+    BOOL needsSpace = NO;
+    if (c.length > 0 && p.length > 0) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+        unichar lastC = [c characterAtIndex:c.length - 1];
+        unichar firstP = [p characterAtIndex:0];
+        if (![ws characterIsMember:lastC] && ![ws characterIsMember:firstP]) {
+            needsSpace = YES;
+        }
+    }
+    if (outCommitted != NULL) *outCommitted = c;
+    if (outPartial != NULL) *outPartial = p;
+    if (outNeedsSpace != NULL) *outNeedsSpace = needsSpace;
+}
+
+static NSString *tf_preview_plain_text(NSString * _Nullable committed, NSString * _Nullable partial) {
+    NSString *c = nil;
+    NSString *p = nil;
+    BOOL needsSpace = NO;
+    tf_preview_segments(committed, partial, &c, &p, &needsSpace);
+    if (c.length == 0) return p ?: @"";
+    if (p.length == 0) return c;
+    if (needsSpace) {
+        return [NSString stringWithFormat:@"%@ %@", c, p];
+    }
+    return [c stringByAppendingString:p];
+}
+
+static NSAttributedString *tf_build_preview_attributed(NSString * _Nullable committed,
+                                                       NSString * _Nullable partial,
+                                                       CGFloat maxWidth,
+                                                       NSFont *font,
+                                                       BOOL increaseContrast,
+                                                       CGFloat * _Nullable outWidth) {
+    NSString *c = nil;
+    NSString *p = nil;
+    BOOL needsSpace = NO;
+    tf_preview_segments(committed, partial, &c, &p, &needsSpace);
+    if (c.length == 0 && p.length == 0) {
+        if (outWidth != NULL) *outWidth = 0.0;
+        return [[NSAttributedString alloc] initWithString:@""];
+    }
+
+    NSColor *primary = [NSColor colorWithCalibratedWhite:1.0 alpha:(increaseContrast ? 1.0 : 0.96)];
+    NSColor *secondary = [NSColor colorWithCalibratedWhite:1.0 alpha:(increaseContrast ? 0.86 : 0.58)];
+    NSDictionary<NSAttributedStringKey, id> *primaryAttrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: primary,
+    };
+    NSDictionary<NSAttributedStringKey, id> *secondaryAttrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: secondary,
+    };
+
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
+    if (c.length > 0) {
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:c attributes:primaryAttrs]];
+    }
+    if (needsSpace) {
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:primaryAttrs]];
+    }
+    if (p.length > 0) {
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:p attributes:secondaryAttrs]];
+    }
+    if (attr.length == 0) {
+        if (outWidth != NULL) *outWidth = 0.0;
+        return [[NSAttributedString alloc] initWithString:@""];
+    }
+
+    CGFloat fullWidth = ceil([attr size].width);
+    if (maxWidth <= 0.0 || fullWidth <= maxWidth) {
+        if (outWidth != NULL) *outWidth = fullWidth;
+        return [attr copy];
+    }
+
+    NSAttributedString *ellipsis = [[NSAttributedString alloc] initWithString:@"…" attributes:secondaryAttrs];
+    CGFloat ellipsisWidth = ceil([ellipsis size].width);
+    if (ellipsisWidth > maxWidth) {
+        if (outWidth != NULL) *outWidth = 0.0;
+        return [[NSAttributedString alloc] initWithString:@""];
+    }
+
+    NSString *base = attr.string;
+    NSMutableArray<NSNumber *> *boundaries = [NSMutableArray array];
+    NSUInteger idx = 0;
+    while (idx < base.length) {
+        [boundaries addObject:@(idx)];
+        NSRange r = [base rangeOfComposedCharacterSequenceAtIndex:idx];
+        if (r.length == 0) break;
+        idx = NSMaxRange(r);
+    }
+    [boundaries addObject:@(base.length)];
+
+    NSUInteger lo = 0;
+    NSUInteger hi = boundaries.count - 1;
+    NSUInteger chosen = boundaries.count - 1;
+    while (lo <= hi) {
+        NSUInteger mid = lo + (hi - lo) / 2;
+        NSUInteger cut = boundaries[mid].unsignedIntegerValue;
+        NSMutableAttributedString *candidate = [[NSMutableAttributedString alloc] initWithAttributedString:ellipsis];
+        if (cut < attr.length) {
+            NSAttributedString *suffix = [attr attributedSubstringFromRange:NSMakeRange(cut, attr.length - cut)];
+            [candidate appendAttributedString:suffix];
+        }
+        CGFloat w = ceil([candidate size].width);
+        if (w <= maxWidth) {
+            chosen = mid;
+            if (mid == 0) break;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+
+    NSUInteger cut = boundaries[chosen].unsignedIntegerValue;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    while (cut < attr.length) {
+        NSRange r = [base rangeOfComposedCharacterSequenceAtIndex:cut];
+        if (r.length == 0 || NSMaxRange(r) > attr.length) break;
+        NSString *piece = [base substringWithRange:r];
+        if ([piece stringByTrimmingCharactersInSet:ws].length == 0) {
+            cut = NSMaxRange(r);
+        } else {
+            break;
+        }
+    }
+
+    NSMutableAttributedString *result = nil;
+    for (;;) {
+        result = [[NSMutableAttributedString alloc] initWithAttributedString:ellipsis];
+        if (cut < attr.length) {
+            NSAttributedString *suffix = [attr attributedSubstringFromRange:NSMakeRange(cut, attr.length - cut)];
+            [result appendAttributedString:suffix];
+        }
+        if (ceil([result size].width) <= maxWidth || cut >= attr.length) {
+            break;
+        }
+        NSRange r = [base rangeOfComposedCharacterSequenceAtIndex:cut];
+        if (r.length == 0) break;
+        cut = NSMaxRange(r);
+    }
+    if (outWidth != NULL) *outWidth = ceil([result size].width);
+    return [result copy];
 }
 
 @interface TFFnScrimView : NSView
@@ -1218,6 +1408,11 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
 @property (nonatomic, strong) TFFnScrimView *scrim;
 @property (nonatomic, strong) TFFnWaveformView *waveform;
 @property (nonatomic, strong) TFFnBubbleGlyphView *glyph;
+@property (nonatomic, strong) NSTextField *previewLabel;
+@property (nonatomic, copy) NSString *previewCommitted;
+@property (nonatomic, copy) NSString *previewPartial;
+@property (nonatomic, strong, nullable) NSAttributedString *previewDisplay;
+@property (nonatomic, assign) CGFloat bubbleWidth;
 @property (nonatomic, strong, nullable) NSTimer *levelTimer;
 @property (nonatomic, strong, nullable) NSTimer *doneTimer;
 @property (nonatomic, assign) TFAudioLevelProvider _Nullable levelProvider;
@@ -1233,6 +1428,10 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
 - (void)showStatus:(uint32_t)status
             anchor:(NSStatusBarButton * _Nullable)anchor
      levelProvider:(TFAudioLevelProvider _Nullable)provider;
+- (void)updatePreviewCommitted:(NSString * _Nullable)committed partial:(NSString * _Nullable)partial;
+- (void)layoutBubbleContent;
+- (void)clearPreviewState;
+- (void)rebuildPreviewDisplay;
 - (void)hidePromptly;
 - (void)hideImmediately;
 - (void)sampleLevelTick;
@@ -1250,6 +1449,9 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
                                    hostH + kTFBubbleShadowPad * 2.0);
     _bubbleState = TFFnBubbleStateHidden;
     _lastAnnouncement = @"";
+    _bubbleWidth = kTFBubbleWidth;
+    _previewCommitted = @"";
+    _previewPartial = @"";
     _panel = [[TFOverlayPanel alloc] initWithContentRect:panelFrame
                                                styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                  backing:NSBackingStoreBuffered
@@ -1308,6 +1510,19 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     _glyph = [[TFFnBubbleGlyphView alloc] initWithFrame:NSMakeRect(0.0, 0.0, kTFBubbleWidth, kTFBubbleHeight)];
     [_surface addSubview:_glyph];
 
+    _previewLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
+    _previewLabel.editable = NO;
+    _previewLabel.selectable = NO;
+    _previewLabel.bezeled = NO;
+    _previewLabel.drawsBackground = NO;
+    _previewLabel.bordered = NO;
+    _previewLabel.lineBreakMode = NSLineBreakByClipping;
+    _previewLabel.maximumNumberOfLines = 1;
+    _previewLabel.alignment = NSTextAlignmentNatural;
+    _previewLabel.hidden = YES;
+    [_previewLabel setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_surface addSubview:_previewLabel];
+
     _borderLayer = [CAShapeLayer layer];
     _borderLayer.fillColor = [NSColor clearColor].CGColor;
     [_surface.layer addSublayer:_borderLayer];
@@ -1316,6 +1531,7 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
                                                  NSMakeRect(0.0, 0.0, 1440.0, 875.0),
                                                  NO,
                                                  NSZeroRect);
+    [self layoutBubbleContent];
     [self applyBubbleShapeWithPointer:_lastPlacement.hasPointer offsetX:_lastPlacement.pointerOffsetX];
 
     [self applyAccessibility];
@@ -1338,7 +1554,7 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
 }
 
 - (void)applyBubbleShapeWithPointer:(BOOL)hasPointer offsetX:(CGFloat)offsetX {
-    CGPathRef shapePath = tf_bubble_path(kTFBubbleWidth, kTFBubbleHeight, hasPointer, offsetX);
+    CGPathRef shapePath = tf_bubble_path(self.bubbleWidth, kTFBubbleHeight, hasPointer, offsetX);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.shadowHost.layer.shadowPath = shapePath;
@@ -1346,6 +1562,86 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     self.borderLayer.path = shapePath;
     [CATransaction commit];
     CGPathRelease(shapePath);
+}
+
+- (void)layoutBubbleContent {
+    CGFloat w = self.bubbleWidth > 0.0 ? self.bubbleWidth : kTFBubbleWidth;
+    CGFloat hostH = kTFBubbleHeight + kTFBubblePointerHeight;
+    self.shadowHost.frame = NSMakeRect(kTFBubbleShadowPad, kTFBubbleShadowPad, w, hostH);
+    self.surface.frame = NSMakeRect(0.0, 0.0, w, hostH);
+    self.blur.frame = self.surface.bounds;
+    self.scrim.frame = self.surface.bounds;
+
+    BOOL showPreview = (self.bubbleState == TFFnBubbleStateListening &&
+                        self.previewDisplay != nil &&
+                        self.previewDisplay.length > 0);
+    if (showPreview) {
+        self.waveform.frame = NSMakeRect(0.0, 0.0, kTFBubbleWaveformWidth, kTFBubbleHeight);
+        NSSize textSize = self.previewDisplay.size;
+        CGFloat textW = MIN(ceil(textSize.width), MAX(0.0, w - kTFBubbleWaveformWidth - kTFBubbleTextGap - kTFBubbleTextRightPad));
+        CGFloat textH = ceil(textSize.height);
+        CGFloat textX = kTFBubbleWaveformWidth + kTFBubbleTextGap;
+        self.previewLabel.frame = NSMakeRect(textX, floor((kTFBubbleHeight - textH) * 0.5), textW, textH);
+        self.previewLabel.hidden = NO;
+    } else {
+        self.waveform.frame = NSMakeRect(0.0, 0.0, w, kTFBubbleHeight);
+        self.previewLabel.frame = NSZeroRect;
+        self.previewLabel.hidden = YES;
+    }
+    self.glyph.frame = NSMakeRect(0.0, 0.0, w, kTFBubbleHeight);
+    [self.waveform applyBarLayout];
+}
+
+- (void)clearPreviewState {
+    self.previewCommitted = @"";
+    self.previewPartial = @"";
+    self.previewDisplay = nil;
+    self.bubbleWidth = kTFBubbleWidth;
+    self.previewLabel.attributedStringValue = [[NSAttributedString alloc] initWithString:@""];
+    self.previewLabel.hidden = YES;
+    [self layoutBubbleContent];
+    [self applyBubbleShapeWithPointer:self.lastPlacement.hasPointer offsetX:self.lastPlacement.pointerOffsetX];
+}
+
+- (void)rebuildPreviewDisplay {
+    BOOL ic = [NSWorkspace sharedWorkspace].accessibilityDisplayShouldIncreaseContrast;
+    NSFont *font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+    CGFloat maxTextW = kTFBubbleMaxWidth - kTFBubbleWaveformWidth - kTFBubbleTextGap - kTFBubbleTextRightPad;
+    CGFloat textW = 0.0;
+    NSAttributedString *attr = tf_build_preview_attributed(self.previewCommitted, self.previewPartial,
+                                                           maxTextW, font, ic, &textW);
+    self.previewDisplay = attr;
+    if (attr.length == 0) {
+        self.bubbleWidth = kTFBubbleWidth;
+        self.previewLabel.attributedStringValue = [[NSAttributedString alloc] initWithString:@""];
+    } else {
+        CGFloat w = kTFBubbleWaveformWidth + kTFBubbleTextGap + ceil(textW) + kTFBubbleTextRightPad;
+        if (w < kTFBubbleWidth) w = kTFBubbleWidth;
+        if (w > kTFBubbleMaxWidth) w = kTFBubbleMaxWidth;
+        self.bubbleWidth = ceil(w);
+        self.previewLabel.attributedStringValue = attr;
+    }
+    [self layoutBubbleContent];
+    [self applyBubbleShapeWithPointer:self.lastPlacement.hasPointer offsetX:self.lastPlacement.pointerOffsetX];
+    [self positionForAnchor:self.anchor];
+    [self applyAccessibility];
+}
+
+- (void)updatePreviewCommitted:(NSString * _Nullable)committed partial:(NSString * _Nullable)partial {
+    NSString *c = committed ?: @"";
+    NSString *p = partial ?: @"";
+    if ([self.previewCommitted isEqualToString:c] && [self.previewPartial isEqualToString:p]) {
+        return;
+    }
+    self.previewCommitted = c;
+    self.previewPartial = p;
+    if (!self.active || self.bubbleState != TFFnBubbleStateListening) {
+        self.previewDisplay = nil;
+        [self layoutBubbleContent];
+        [self applyAccessibility];
+        return;
+    }
+    [self rebuildPreviewDisplay];
 }
 
 - (void)applyAccessibility {
@@ -1374,7 +1670,29 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     self.waveform.listeningAccent = (self.bubbleState == TFFnBubbleStateListening);
     [self.waveform applyBarLayout];
     [self.glyph updateForState:self.bubbleState reducedMotion:rm increaseContrast:ic];
+    if (self.bubbleState == TFFnBubbleStateListening &&
+        (self.previewCommitted.length > 0 || self.previewPartial.length > 0)) {
+        CGFloat textW = 0.0;
+        NSAttributedString *attr = tf_build_preview_attributed(
+            self.previewCommitted,
+            self.previewPartial,
+            kTFBubbleMaxWidth - kTFBubbleWaveformWidth - kTFBubbleTextGap - kTFBubbleTextRightPad,
+            [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],
+            ic,
+            &textW
+        );
+        self.previewDisplay = attr;
+        self.previewLabel.attributedStringValue = attr;
+    }
     [self.panel setAccessibilityLabel:tf_bubble_panel_accessibility_label(self.bubbleState)];
+    NSString *description = @"";
+    if (self.bubbleState == TFFnBubbleStateListening) {
+        NSString *plain = tf_preview_plain_text(self.previewCommitted, self.previewPartial);
+        if (plain.length > 0) {
+            description = [NSString stringWithFormat:@"Live transcript: %@", plain];
+        }
+    }
+    [self.panel setAccessibilityHelp:description];
 }
 
 - (void)positionForAnchor:(NSStatusBarButton * _Nullable)anchor {
@@ -1407,20 +1725,22 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     }
 
     if (screen == nil) {
-        TFFnBubblePlacement p = tf_compute_bubble_placement(NSMakeRect(0.0, 0.0, 1440.0, 900.0),
-                                                            NSMakeRect(0.0, 0.0, 1440.0, 875.0),
-                                                            NO,
-                                                            NSZeroRect);
+        TFFnBubblePlacement p = tf_compute_bubble_placement_for_width(NSMakeRect(0.0, 0.0, 1440.0, 900.0),
+                                                                      NSMakeRect(0.0, 0.0, 1440.0, 875.0),
+                                                                      NO,
+                                                                      NSZeroRect,
+                                                                      self.bubbleWidth);
         self.lastPlacement = p;
         [self applyBubbleShapeWithPointer:NO offsetX:0.0];
         [self.panel setFrame:p.panelFrame display:NO];
         return;
     }
 
-    TFFnBubblePlacement p = tf_compute_bubble_placement(screen.frame,
-                                                        screen.visibleFrame,
-                                                        hasAnchorRect,
-                                                        anchorRect);
+    TFFnBubblePlacement p = tf_compute_bubble_placement_for_width(screen.frame,
+                                                                  screen.visibleFrame,
+                                                                  hasAnchorRect,
+                                                                  anchorRect,
+                                                                  self.bubbleWidth);
     self.lastPlacement = p;
     [self applyBubbleShapeWithPointer:p.hasPointer offsetX:p.pointerOffsetX];
     [self.panel setFrame:p.panelFrame display:YES];
@@ -1510,6 +1830,9 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
 
     BOOL listening = (newState == TFFnBubbleStateListening);
     BOOL sameVisibleState = (self.active && self.panel.isVisible && self.bubbleState == newState);
+    if (!sameVisibleState || !listening) {
+        [self clearPreviewState];
+    }
     if (sameVisibleState) {
         if (anchor != nil) self.anchor = anchor;
         self.pollingAudio = listening && (status == TF_RECORDING);
@@ -1556,6 +1879,7 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
         [self.waveform resetToDots];
     }
 
+    [self layoutBubbleContent];
     [self applyAccessibility];
     [self positionForAnchor:(anchor != nil) ? anchor : self.anchor];
 
@@ -1623,6 +1947,7 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     self.doneCompleted = NO;
     [self stopLevelTimer];
     [self invalidateDoneTimer];
+    [self clearPreviewState];
     [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
     self.shadowHost.layer.transform = CATransform3DIdentity;
     [self.waveform resetToDots];
@@ -1637,6 +1962,10 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     if (!self.active && !self.panel.isVisible) {
         [self stopLevelTimer];
         [self invalidateDoneTimer];
+        if (self.previewCommitted.length > 0 || self.previewPartial.length > 0 ||
+            self.previewDisplay.length > 0) {
+            [self clearPreviewState];
+        }
         return;
     }
     uint64_t seq = ++self.seq;
@@ -1647,6 +1976,7 @@ static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
     self.lastAnnouncement = @"";
     [self stopLevelTimer];
     [self invalidateDoneTimer];
+    [self clearPreviewState];
     [self applyAccessibility];
 
     if (!self.panel.isVisible || [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion) {
@@ -4104,6 +4434,16 @@ void tf_update_overlay(uint32_t status, NSString *detail, NSStatusBarButton * _N
     tf_update_overlay_with_mode(status, detail, anchor, TF_OVERLAY_STANDARD, NULL);
 }
 
+void tf_update_live_preview(NSString * _Nullable committed, NSString * _Nullable partial) {
+    @autoreleasepool {
+        gLivePreviewCommitted = [committed copy] ?: @"";
+        gLivePreviewPartial = [partial copy] ?: @"";
+        if (gFnBubble != nil) {
+            [gFnBubble updatePreviewCommitted:gLivePreviewCommitted partial:gLivePreviewPartial];
+        }
+    }
+}
+
 void tf_update_overlay_with_mode(uint32_t status,
                                  NSString *detail,
                                  NSStatusBarButton * _Nullable anchor,
@@ -4113,10 +4453,18 @@ void tf_update_overlay_with_mode(uint32_t status,
         gLastStatus = status;
         gLastDetail = (detail != nil) ? detail : @"";
         BOOL copyFallbackDone = (status == TF_DONE && [gLastDetail hasPrefix:kTFCopyFallbackPrefix]);
+        BOOL allowPreview = (status == TF_RECORDING && mode == TF_OVERLAY_FN_BUBBLE && !copyFallbackDone);
+        if (!allowPreview) {
+            gLivePreviewCommitted = @"";
+            gLivePreviewPartial = @"";
+        }
         if (mode == TF_OVERLAY_FN_BUBBLE && !copyFallbackDone) {
             if (gOverlay != nil) [gOverlay hideImmediately];
             if (gFnBubble == nil) gFnBubble = [[TFFnBubbleController alloc] init];
             [gFnBubble showStatus:status anchor:anchor levelProvider:level_provider];
+            if (allowPreview) {
+                [gFnBubble updatePreviewCommitted:gLivePreviewCommitted partial:gLivePreviewPartial];
+            }
         } else if (mode == TF_OVERLAY_SUPPRESSED && !copyFallbackDone) {
             if (gOverlay != nil) [gOverlay hideImmediately];
             if (gFnBubble != nil) [gFnBubble hidePromptly];

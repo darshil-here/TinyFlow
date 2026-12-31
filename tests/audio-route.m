@@ -411,6 +411,52 @@ int main(void) {
         check(completions == 0 && !engine.isRunning && engine.inputNode.tap == nil,
               @"Cancelling with zero frames must release the tap and never fire the watchdog.");
 
+        // 16. Optional chunk handler receives copied 16 kHz mono Float32 chunks off the audio thread
+        // without changing the captured PCM returned by stop.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        TFAudioCapture *chunkCapture = [TFAudioCapture new];
+        dispatch_semaphore_t chunkSem = dispatch_semaphore_create(0);
+        __block NSUInteger chunkCount = 0;
+        __block NSUInteger chunkFrames = 0;
+        __block BOOL chunkHasSpeechValue = NO;
+        __block BOOL chunkRanOnMainThread = YES;
+        chunkCapture.chunkHandler = ^(NSData *chunk) {
+            chunkCount++;
+            NSUInteger frames = chunk.length / sizeof(float);
+            chunkFrames += frames;
+            const float *values = (const float *)chunk.bytes;
+            for (NSUInteger i = 0; i < frames; i++) {
+                if (fabsf(values[i] - 0.1f) < 0.005f) {
+                    chunkHasSpeechValue = YES;
+                    break;
+                }
+            }
+            chunkRanOnMainThread = [NSThread isMainThread];
+            dispatch_semaphore_signal(chunkSem);
+        };
+        check([chunkCapture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startError], startError.localizedDescription ?: @"Could not start chunk fixture.");
+        engine = latestEngine;
+        deliver_audio(engine.inputNode);
+        long waitResult = dispatch_semaphore_wait(chunkSem,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)));
+        check(waitResult == 0 && chunkCount >= 1 && chunkFrames > 0,
+              @"Chunk handler must receive converted audio chunks.");
+        check(chunkHasSpeechValue,
+              @"Chunk handler must receive converted 16 kHz mono Float32 samples.");
+        check(!chunkRanOnMainThread,
+              @"Chunk handler must be dispatched asynchronously off the real-time/main thread.");
+        NSData *chunkPCM = [chunkCapture stop];
+        check(chunkPCM.length >= 1000 * sizeof(float),
+              @"Chunk handler must not alter captured PCM returned by stop.");
+        pump_run_loop(0.05);
+        check(completions == 0,
+              @"Chunk capture must not emit a late capture error.");
+
         puts("Audio configuration notification and zero-frame tests passed.");
     }
     return EXIT_SUCCESS;

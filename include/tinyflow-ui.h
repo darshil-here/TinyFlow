@@ -10,8 +10,12 @@ NS_ASSUME_NONNULL_BEGIN
 // The UI, capture coordinator, and preference accessors run on the main thread.
 typedef void (^TFPracticeReceiver)(NSString *transcript);
 typedef void (^TFAudioEnded)(NSError * _Nullable error);
+typedef void (^TFAudioChunkHandler)(NSData *chunk);
 
 @interface TFAudioCapture : NSObject
+// Optional live 16 kHz mono Float32 chunks copied and delivered off the audio
+// thread as capture progresses. Set before startWithDeviceUID:ended:error:.
+@property (nonatomic, copy, nullable) TFAudioChunkHandler chunkHandler;
 - (BOOL)startWithDeviceUID:(NSString *)deviceUID
                     ended:(TFAudioEnded)ended
                     error:(NSError * _Nullable * _Nullable)error;
@@ -36,6 +40,39 @@ int32_t tf_asr_preload(const char * _Nullable model_path);
 int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
                               const char * _Nullable context, const float *samples,
                               size_t sample_count, uint8_t *out, size_t capacity);
+
+// Live streaming preview API. All operations must run on the serial recognition
+// queue (the same queue as tf_asr_preload/tf_asr_transcribe_pcm) and a stream
+// must be finished and freed before starting final full-context transcription.
+// The final transcript still comes from tf_asr_transcribe_pcm().
+typedef struct tf_asr_stream tf_asr_stream;
+typedef void (^TFAsrStreamUpdate)(NSString *committed, NSString *partial);
+
+// Starts a live session using the shared cached model/VAD. Returns NULL on
+// failure; *out_error (when non-NULL) receives -1 invalid argument, -2 missing
+// model/VAD, or -3 model/session load failure.
+tf_asr_stream * _Nullable tf_asr_stream_start(const char * _Nullable model_path,
+                                              const char * _Nullable language,
+                                              const char * _Nullable context,
+                                              TFAsrStreamUpdate _Nullable on_update,
+                                              int32_t * _Nullable out_error);
+
+// Pushes 16 kHz mono Float32 PCM. Returns 0 on success or a negative error
+// (-1 invalid stream/state/argument, -6 too many frames, -7 malformed event
+// JSON, -8 preview text exceeds internal bound). Empty chunks are no-ops.
+int32_t tf_asr_stream_push(tf_asr_stream * _Nullable stream,
+                           const float * _Nullable samples,
+                           size_t sample_count);
+
+// Finishes the stream once. Repeated calls are safe and return 0.
+int32_t tf_asr_stream_finish(tf_asr_stream * _Nullable stream);
+
+// Frees the stream and reschedules idle model eviction. Safe with NULL and
+// repeated calls.
+void tf_asr_stream_free(tf_asr_stream * _Nullable stream);
+
+// Live preview text for the compact recording bubble (main thread).
+void tf_update_live_preview(NSString * _Nullable committed, NSString * _Nullable partial);
 
 // Window and settings implementation.
 NSString *tf_setting_language(void);
