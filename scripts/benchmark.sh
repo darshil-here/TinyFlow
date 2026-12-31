@@ -196,6 +196,7 @@ cat > "$tmp/asr_harness.m" <<'OBJC'
 #include <string.h>
 #include <time.h>
 
+int32_t tf_asr_preload(const char *model_path);
 int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
                               const char * _Nullable context, const float *samples,
                               size_t sample_count, uint8_t *out, size_t capacity);
@@ -260,8 +261,8 @@ static int read_wav_pcm16(const char *path, float **out_samples, size_t *out_cou
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 5) {
-            fprintf(stderr, "usage: %s <model> <language> <runs> <wav> <transcript_out>\n", argv[0]);
+        if (argc < 6) {
+            fprintf(stderr, "usage: %s <model> <language> <runs> <wav> <transcript_out> [preload]\n", argv[0]);
             return 2;
         }
         const char *model = argv[1];
@@ -269,6 +270,7 @@ int main(int argc, char **argv) {
         int runs = atoi(argv[3]);
         const char *wav = argv[4];
         const char *outpath = argv[5];
+        int preload_mode = (argc >= 7 && strcmp(argv[6], "preload") == 0);
 
         float *samples = NULL;
         size_t count = 0;
@@ -278,6 +280,37 @@ int main(int argc, char **argv) {
         }
         uint8_t *out = malloc(256u * 1024u);
         if (!out) { free(samples); return 1; }
+
+        if (preload_mode) {
+            double p0 = mono_sec();
+            int32_t preload_rc = tf_asr_preload(model);
+            double preload_dt = mono_sec() - p0;
+            if (preload_rc != 0) {
+                fprintf(stderr, "preload failed code %d\n", preload_rc);
+                free(out); free(samples);
+                return 1;
+            }
+            double r0 = mono_sec();
+            int32_t bytes = tf_asr_transcribe_pcm(model, language, NULL, samples, count, out, 256u * 1024u);
+            double release_dt = mono_sec() - r0;
+            if (bytes < 0) {
+                fprintf(stderr, "transcription failed code %d\n", bytes);
+                free(out); free(samples);
+                return 1;
+            }
+            if (outpath != NULL) {
+                FILE *of = fopen(outpath, "wb");
+                if (of) {
+                    if (bytes > 0) fwrite(out, 1, (size_t)bytes, of);
+                    fclose(of);
+                }
+            }
+            printf("preload\t%.6f\n", preload_dt);
+            printf("release\t%.6f\n", release_dt);
+            free(out);
+            free(samples);
+            return 0;
+        }
 
         for (int r = 1; r <= runs + 1; r++) {
             double t0 = mono_sec();
@@ -336,6 +369,36 @@ for ((i = 0; i < max_phrases; i++)); do
         "$(awk -v s="$first" 'BEGIN{printf "%.1f", s*1000}')" \
         "$(awk '$1=="warm"{printf "%.1f ", $2*1000}' "$tmp/harness_$i.txt")"
 done
+
+section "Preloaded in-process transcription (tf_asr_preload then tf_asr_transcribe_pcm)"
+preload_tsv="$tmp/preload.tsv"
+: > "$preload_tsv"
+preload_mismatches=0
+for ((i = 0; i < max_phrases; i++)); do
+    wav="$tmp/fixture_$i.wav"
+    preload_transcript="$tmp/preload_transcript_$i.txt"
+    for ((r = 1; r <= runs; r++)); do
+        "$harness" "$model" "en" 1 "$wav" "$preload_transcript" preload > "$tmp/preload_${i}_${r}.txt"
+        preload_s="$(awk '$1=="preload"{print $2}' "$tmp/preload_${i}_${r}.txt")"
+        release_s="$(awk '$1=="release"{print $2}' "$tmp/preload_${i}_${r}.txt")"
+        printf '%d\t%d\t%s\t%s\n' "$i" "$r" "$preload_s" "$release_s" >> "$preload_tsv"
+    done
+    preload_text="$(tr '\n' ' ' < "$preload_transcript" | sed 's/[[:space:]]*$//')"
+    cli_text="$(tr '\n' ' ' < "$tmp/cli_transcript_$i.txt" | sed 's/[[:space:]]*$//')"
+    if [[ "$preload_text" != "$cli_text" ]]; then
+        preload_mismatches=$((preload_mismatches + 1))
+        printf 'NOTE fixture %d preload/CLI transcripts differ\n' "$i"
+    fi
+    printf 'fixture %d preload_ms=%s release_ms=%s transcript_match=%s\n' "$i" \
+        "$(awk -v f="$i" '$1==f{printf "%.1f ", $3*1000}' "$preload_tsv")" \
+        "$(awk -v f="$i" '$1==f{printf "%.1f ", $4*1000}' "$preload_tsv")" \
+        "$([[ "$preload_text" == "$cli_text" ]] && echo yes || echo no)"
+done
+if (( preload_mismatches > 0 )); then
+    printf 'WARNING: %d fixture(s) had preload/CLI transcript differences\n' "$preload_mismatches"
+else
+    printf 'Preload-path transcripts matched CLI transcripts on all %d fixtures.\n' "$max_phrases"
+fi
 
 section "Latency summary (ms; p50 median, p95 nearest-rank)"
 cat > "$tmp/stats.pl" <<'PERL'
@@ -397,6 +460,69 @@ for my $f (sort { $a <=> $b } keys %cold) {
 }
 PERL
 perl "$tmp/stats.pl" "$cold_tsv" "$warm_tsv" "$rss_tsv"
+
+cat > "$tmp/preload_stats.pl" <<'PERL'
+use strict;
+use warnings;
+
+sub percentile {
+    my ($values_ref, $p) = @_;
+    my @s = sort { $a <=> $b } @$values_ref;
+    my $n = scalar @s;
+    return undef unless $n;
+    my $idx = int($p * $n + 0.999999) - 1;
+    $idx = 0 if $idx < 0;
+    $idx = $n - 1 if $idx >= $n;
+    return $s[$idx];
+}
+sub median { return percentile($_[0], 0.5); }
+
+my ($preload_tsv, $warm_tsv) = @ARGV;
+my %first;
+open(my $wf, "<", $warm_tsv) or die $!;
+while (<$wf>) {
+    chomp;
+    my @cols = split /\t/;
+    my $f = shift @cols;
+    $first{$f} = shift(@cols) + 0;
+}
+close $wf;
+
+my (%preload, %release, @all_preload, @all_release, @all_first);
+open(my $pf, "<", $preload_tsv) or die $!;
+while (<$pf>) {
+    chomp;
+    my ($f, $r, $preload_s, $release_s) = split /\t/;
+    push @{$preload{$f}}, $preload_s + 0;
+    push @{$release{$f}}, $release_s + 0;
+    push @all_preload, $preload_s + 0;
+    push @all_release, $release_s + 0;
+}
+close $pf;
+@all_first = map { $first{$_} } sort { $a <=> $b } keys %first;
+
+print "fixture | preload p50 | preload p95 | release p50 | release p95 | baseline first_call | release vs baseline\n";
+for my $f (sort { $a <=> $b } keys %preload) {
+    my $pp50 = median($preload{$f}) * 1000;
+    my $pp95 = percentile($preload{$f}, 0.95) * 1000;
+    my $rp50 = median($release{$f}) * 1000;
+    my $rp95 = percentile($release{$f}, 0.95) * 1000;
+    my $base = $first{$f} * 1000;
+    my $delta = $base > 0 ? ($rp50 - $base) / $base * 100 : 0;
+    printf "%-7s | %11.1f | %11.1f | %11.1f | %11.1f | %19.1f | %+6.1f%%\n",
+        $f, $pp50, $pp95, $rp50, $rp95, $base, $delta;
+}
+my $op50 = median(\@all_preload) * 1000;
+my $op95 = percentile(\@all_preload, 0.95) * 1000;
+my $or50 = median(\@all_release) * 1000;
+my $or95 = percentile(\@all_release, 0.95) * 1000;
+my $obase = median(\@all_first) * 1000;
+printf "%-7s | %11.1f | %11.1f | %11.1f | %11.1f | %19.1f | %+6.1f%%\n",
+    "overall", $op50, $op95, $or50, $or95, $obase,
+    $obase > 0 ? ($or50 - $obase) / $obase * 100 : 0;
+print "preload = tf_asr_preload call time (model load into cache, no decode); release = tf_asr_transcribe_pcm after preload completed; baseline first_call = fresh-process first tf_asr_transcribe_pcm (includes model load + decode).\n";
+PERL
+perl "$tmp/preload_stats.pl" "$preload_tsv" "$warm_tsv"
 
 section "Accuracy (WER/CER against synthetic fixtures)"
 cat > "$tmp/accuracy.pl" <<'PERL'
@@ -477,6 +603,11 @@ done
 printf 'normalization: lowercase, non-alphanumeric -> space, collapse/strip whitespace; WER on words, CER on space-free characters\n'
 printf 'note: synthetic TTS regression fixtures, not a real-world accuracy claim\n'
 perl "$tmp/accuracy.pl" "$max_phrases" "$tmp/phrases.txt" "$tmp/cli_transcript_"
+if (( preload_mismatches == 0 )); then
+    printf 'Preload-path accuracy: identical to CLI transcripts on all fixtures (WER/CER unchanged).\n'
+else
+    printf 'Preload-path accuracy: %d fixture transcript difference(s) vs CLI; see notes above.\n' "$preload_mismatches"
+fi
 
 section "Summary"
 if (( failures > 0 )); then

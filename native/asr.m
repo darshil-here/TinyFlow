@@ -19,6 +19,17 @@
  *   - Idle models are freed automatically after TF_MODEL_IDLE_TTL_SECONDS.
  *   - Uses up to 4 Apple Silicon performance cores via tinyasr_set_threads().
  *
+ * tf_asr_preload() warms the shared model cache without creating a file session
+ * or decoding audio. It validates the same model/VAD paths as transcription,
+ * acquires the model under the same mutex/stat rules, and schedules the same
+ * 180 s idle eviction. Safe to call repeatedly or concurrently.
+ *
+ * Return codes for tf_asr_preload():
+ *     0 : model loaded or already cached.
+ *    -1 : invalid argument (NULL/empty model path).
+ *    -2 : model or Silero VAD missing, non-regular, or exceeds size bound.
+ *    -3 : tinyasr version mismatch or tinyasr_load_file failure.
+ *
  * Return codes for tf_asr_transcribe() and tf_asr_transcribe_pcm():
  *   > 0 : exact UTF-8 byte count written to `out` (not counting optional NUL).
  *         If byte count < `capacity`, `out[count]` is also set to '\0'.
@@ -491,6 +502,36 @@ cleanup:
     schedule_model_eviction_locked();
     pthread_mutex_unlock(&gModelMutex);
     return result;
+}
+
+int32_t tf_asr_preload(const char *model_path) {
+    if (model_path == NULL || model_path[0] == '\0') {
+        return TF_ASR_ERR_INVALID_ARG;
+    }
+
+    @autoreleasepool {
+        NSString *vadStr = nil;
+        tf_file_sig modelSig;
+        tf_file_sig vadSig;
+        int pathRC = resolve_model_paths(model_path, &vadStr, &modelSig, &vadSig);
+        if (pathRC != 0) {
+            return pathRC;
+        }
+
+        const char *vad_path = [vadStr fileSystemRepresentation];
+        pthread_mutex_lock(&gModelMutex);
+        tinyasr_models *models = acquire_model_locked(model_path,
+                                                      vad_path,
+                                                      &modelSig,
+                                                      &vadSig);
+        if (models == NULL) {
+            pthread_mutex_unlock(&gModelMutex);
+            return TF_ASR_ERR_MODEL_LOAD;
+        }
+        schedule_model_eviction_locked();
+        pthread_mutex_unlock(&gModelMutex);
+        return 0;
+    }
 }
 
 int32_t tf_asr_transcribe_pcm(const char *model_path,

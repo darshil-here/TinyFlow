@@ -279,8 +279,14 @@ static AXError test_ax_copy_attr(AXUIElementRef element, CFStringRef attr, CFTyp
 /* Blood / UI / Fn / ASR contract stubs. */
 uint32_t tf_dispatch(uint32_t state, uint32_t event) { (void)event; return state; }
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { return @[]; }
+static NSUInteger gTestPreloadCalls = 0;
 int32_t tf_asr_transcribe_pcm(const char *m, const char *l, const char *c, const float *s, size_t n, uint8_t *o, size_t cap) {
     (void)m; (void)l; (void)c; (void)s; (void)n; (void)o; (void)cap;
+    return 0;
+}
+int32_t tf_asr_preload(const char *model_path) {
+    (void)model_path;
+    gTestPreloadCalls++;
     return 0;
 }
 NSString *tf_setting_language(void) { return @"en"; }
@@ -499,6 +505,7 @@ static void reset_env(void) {
     gToggleShortcut = tf_toggle_shortcut_none();
     gTestOpenedURL = nil;
     gTestOpenedURLCalls = 0;
+    gTestPreloadCalls = 0;
 
     gTestFocusOnCheck1 = CFSTR("ax-field-1");
     gTestFocusOnCheck2 = CFSTR("ax-field-1");
@@ -1108,6 +1115,16 @@ static void test_menu_prompts_version_and_diagnostics(void) {
     [fm removeItemAtPath:tmpBundleDir error:nil];
 }
 
+static void test_capture_start_failure_does_not_preload(void) {
+    reset_env();
+    TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
+    ctx.generation = gCaptureGeneration;
+    ctx.language = @"en";
+    ctx.modelURL = [NSURL fileURLWithPath:@"/mock/model"];
+    tf_begin_recording(ctx);
+    check(gTestPreloadCalls == 0, "Failed capture start must not request preload.");
+}
+
 int main(void) {
     @autoreleasepool {
         test_permission_readiness_and_prompts();
@@ -1117,6 +1134,7 @@ int main(void) {
         test_toggle_shortcut_registration_and_conflict();
         test_escape_hotkey_registration_lifecycle();
         test_menu_prompts_version_and_diagnostics();
+        test_capture_start_failure_does_not_preload();
         puts("Permissions readiness, same-focus paste dispatch, and configurable shortcut tests passed.");
     }
     return EXIT_SUCCESS;

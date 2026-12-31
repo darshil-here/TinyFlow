@@ -41,6 +41,11 @@ static NSUInteger gTestResetGestureCalls = 0;
 static BOOL gTestAutoPastePref = NO;
 static BOOL gTestModelInstalled = YES;
 static NSUInteger gShowSetupCalls = 0;
+static BOOL gTestDeferMicRequest = NO;
+static void (^gTestPendingMicHandler)(BOOL granted) = nil;
+static NSUInteger gTestPreloadCalls = 0;
+static NSString *gTestPreloadPath = nil;
+static dispatch_semaphore_t gTestPreloadGate = nil;
 
 static NSUInteger gOverlayCallCount = 0;
 static uint32_t gLastOverlayStatus = TF_READY;
@@ -123,6 +128,10 @@ static uint32_t test_dispatch_impl(uint32_t state, uint32_t event) {
 }
 + (void)requestAccessForMediaType:(AVMediaType)mediaType completionHandler:(void (^)(BOOL granted))handler {
     (void)mediaType;
+    if (gTestDeferMicRequest) {
+        gTestPendingMicHandler = handler;
+        return;
+    }
     if (handler != nil) handler(NO);
 }
 @end
@@ -193,6 +202,14 @@ uint32_t tf_dispatch(uint32_t state, uint32_t event) {
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { return @[]; }
 int32_t tf_asr_transcribe_pcm(const char *m, const char *l, const char *c, const float *s, size_t n, uint8_t *o, size_t cap) {
     (void)m; (void)l; (void)c; (void)s; (void)n; (void)o; (void)cap;
+    return 0;
+}
+int32_t tf_asr_preload(const char *model_path) {
+    if (gTestPreloadGate != nil) {
+        dispatch_semaphore_wait(gTestPreloadGate, DISPATCH_TIME_FOREVER);
+    }
+    gTestPreloadCalls++;
+    gTestPreloadPath = model_path != NULL ? [NSString stringWithUTF8String:model_path] : nil;
     return 0;
 }
 NSString *tf_setting_language(void) { return @"en"; }
@@ -389,6 +406,14 @@ static void reset_state(void) {
     gTestAutoPastePref = NO;
     gTestModelInstalled = YES;
     gShowSetupCalls = 0;
+    gTestDeferMicRequest = NO;
+    gTestPendingMicHandler = nil;
+    gTestPreloadGate = nil;
+    if (gAsrQueue != nil) {
+        dispatch_sync(gAsrQueue, ^{});
+    }
+    gTestPreloadCalls = 0;
+    gTestPreloadPath = nil;
     gOverlayCallCount = 0;
     gLastOverlayStatus = TF_READY;
     gLastOverlayMode = TF_OVERLAY_STANDARD;
@@ -647,6 +672,54 @@ static void test_escape_cancel_and_toggle_actions(void) {
           "Missing model must block double-tap capture.");
 }
 
+static void test_preload_after_capture_start(void) {
+    /* Successful capture start requests preload asynchronously without blocking recording. */
+    reset_state();
+    gTestPreloadGate = dispatch_semaphore_create(0);
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Capture must reach TF_RECORDING while preload is still blocked.");
+    check(gTestPreloadCalls == 0, "Blocked preload must not run synchronously before capture start returns.");
+    dispatch_semaphore_signal(gTestPreloadGate);
+    check(wait_until(1.0, ^BOOL { return gTestPreloadCalls == 1; }),
+          "Successful capture start must dispatch tf_asr_preload asynchronously.");
+    check([gTestPreloadPath isEqualToString:@"/mock/model"],
+          "Preload must use the selected capture model path.");
+    gTestPreloadGate = nil;
+
+    /* Capture start failure must not request preload. */
+    reset_state();
+    gTestStartShouldSucceed = NO;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_MICROPHONE_ERROR; }),
+          "Capture failure must move to TF_MICROPHONE_ERROR.");
+    pump(0.05);
+    check(gTestPreloadCalls == 0, "Failed capture start must not request preload.");
+
+    /* Missing model blocks capture and must not request preload. */
+    reset_state();
+    gTestModelInstalled = NO;
+    tf_request_dictation_toggle();
+    check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 1; }),
+          "Missing model must show onboarding.");
+    pump(0.05);
+    check(gTestPreloadCalls == 0, "Missing model must not request preload.");
+
+    /* Cancelled permission prompt before capture start must not request preload. */
+    reset_state();
+    gTestMicStatus = AVAuthorizationStatusNotDetermined;
+    gTestDeferMicRequest = YES;
+    tf_request_dictation_toggle();
+    check(wait_until(1.0, ^BOOL { return gTestPendingMicHandler != nil; }),
+          "Permission prompt must be requested before capture start.");
+    tf_cancel_capture();
+    void (^handler)(BOOL) = gTestPendingMicHandler;
+    gTestPendingMicHandler = nil;
+    handler(YES);
+    pump(0.05);
+    check(gTestPreloadCalls == 0, "Cancelled permission prompt must not request preload.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -656,6 +729,7 @@ int main(void) {
         test_cancel_failure_and_tap_shutdown();
         test_missing_model_blocks_dictation();
         test_escape_cancel_and_toggle_actions();
+        test_preload_after_capture_start();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

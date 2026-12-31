@@ -1298,6 +1298,18 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
 
     ctx.capture = capture;
     gActiveCapture = ctx;
+
+    /* Warm the selected model on the serial ASR queue while speech is captured. */
+    NSString *modelPath = ctx.modelURL.path;
+    if (modelPath.length > 0) {
+        if (gAsrQueue == nil) {
+            gAsrQueue = dispatch_queue_create("com.tinyflow.asr", DISPATCH_QUEUE_SERIAL);
+        }
+        dispatch_async(gAsrQueue, ^{
+            (void)tf_asr_preload(modelPath.fileSystemRepresentation);
+        });
+    }
+
     tf_dispatch_capture_event(TF_CAPTURE_STARTED, generation);
 }
 

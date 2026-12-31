@@ -235,6 +235,23 @@ if "$bin" --transcribe "$tmp/speech.wav" --model >/dev/null 2>&1; then
     exit 1
 fi
 
+echo "Running speech model preload regression test..."
+preload_dir="$tmp/asr-preload-fixture"
+mkdir -p "$preload_dir"
+ln -s "$model" "$preload_dir/model.bin"
+ln -s "$root/.build/tinyasr/silero_vad.onnx" "$preload_dir/silero_vad.onnx"
+asr_cache="$root/.build/tinyasr"
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc \
+    -I "$root/include" -I "$asr_cache/include" \
+    "$root/tests/asr-preload.m" "$root/native/asr.m" "$asr_cache/libtinyasr.a" \
+    -framework Foundation -framework AudioToolbox -framework CoreFoundation \
+    -framework CoreAudio -framework AppKit -framework AVFoundation \
+    -framework ApplicationServices -framework Carbon -framework CoreGraphics \
+    -framework CoreMedia -framework QuartzCore -lz \
+    -o "$tmp/asr-preload"
+"$tmp/asr-preload" "$preload_dir/model.bin" "$tmp/speech.wav" "$tmp/preload-baseline.txt" baseline
+"$tmp/asr-preload" "$preload_dir/model.bin" "$tmp/speech.wav" "$tmp/preload-baseline.txt" preload
+
 echo "Running auto-paste decision regression test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
     -I "$root/include" -I "$root/native" \

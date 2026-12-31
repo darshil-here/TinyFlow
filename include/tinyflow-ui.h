@@ -28,6 +28,10 @@ float tf_audio_compute_level(const float * _Nullable samples, size_t sample_coun
 // Each entry has a persistent "uid" and a localized "name".
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void);
 
+// Warms the shared model cache without decoding audio. Returns 0 on success or
+// -1/-2/-3 for invalid path, missing model/VAD, or load failure.
+int32_t tf_asr_preload(const char * _Nullable model_path);
+
 // Called on the serial recognition queue. Returns UTF-8 bytes, silence, or an error.
 int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
                               const char * _Nullable context, const float *samples,
