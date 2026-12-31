@@ -102,6 +102,12 @@ static void check_eq(NSString *input, NSString *language, NSString *expected, co
                 message, input.UTF8String, expected.UTF8String, actual.UTF8String);
         exit(EXIT_FAILURE);
     }
+    NSString *again = tf_cleanup_apply(actual, language);
+    if (![again isEqualToString:actual]) {
+        fprintf(stderr, "FAIL: cleanup not idempotent for %s\n  first:  [%s]\n  second: [%s]\n",
+                message, actual.UTF8String, again.UTF8String);
+        exit(EXIT_FAILURE);
+    }
 }
 
 static void test_toggle_and_determinism(void) {
