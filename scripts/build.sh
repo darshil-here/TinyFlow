@@ -17,6 +17,10 @@ if ! command -v "$blood" >/dev/null 2>&1; then
     echo 'Install Blood 0.0.26 from https://blood-lang.org/.' >&2
     exit 1
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo 'python3 is required to optimize the app icon (install Xcode Command Line Tools).' >&2
+    exit 1
+fi
 
 build="$root/.build"
 cache="$build/tinyasr"
@@ -88,7 +92,20 @@ cp "$iconset/icon_128x128@2x.png" "$iconset/icon_256x256.png"
 sips -s format png -z 512 512 "$icon_src" --out "$iconset/icon_256x256@2x.png" >/dev/null
 cp "$iconset/icon_256x256@2x.png" "$iconset/icon_512x512.png"
 cp "$icon_src" "$iconset/icon_512x512@2x.png"
-iconutil -c icns "$iconset" -o "$resources/TinyFlow.icns"
+base_icns="$stage/TinyFlow.base.icns"
+iconutil -c icns "$iconset" -o "$base_icns"
+python3 "$root/scripts/optimize-icns.py" "$base_icns" "$resources/TinyFlow.icns"
+if [[ ! -s "$resources/TinyFlow.icns" ]]; then
+    echo "Missing or empty optimized app icon: $resources/TinyFlow.icns" >&2
+    exit 1
+fi
+base_icns_bytes="$(stat -f '%z' "$base_icns")"
+opt_icns_bytes="$(stat -f '%z' "$resources/TinyFlow.icns")"
+if [[ "$opt_icns_bytes" -ge "$base_icns_bytes" ]]; then
+    echo "Optimized app icon is not smaller than the base icon ($opt_icns_bytes >= $base_icns_bytes bytes)." >&2
+    exit 1
+fi
+printf 'App icon: %s -> %s bytes\n' "$base_icns_bytes" "$opt_icns_bytes"
 
 menu_icon_src="$root/resources/TinyFlow_Menu_Bar_Extras.svg"
 if [[ ! -s "$menu_icon_src" ]]; then

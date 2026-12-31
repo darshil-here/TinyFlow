@@ -86,6 +86,13 @@ if [[ ! -s "$resources/$icon_file" ]]; then
     echo "FAIL: missing or empty bundled app icon: $resources/$icon_file" >&2
     exit 1
 fi
+icon_bytes="$(stat -f '%z' "$resources/$icon_file")"
+# Regression guard: the bundled icon must stay smaller than the unoptimized
+# iconutil output for the 1024x1024 source icon (2,666,463 bytes).
+if [[ "$icon_bytes" -ge 2666463 ]]; then
+    echo "FAIL: bundled $icon_file is not optimized ($icon_bytes bytes >= 2666463)." >&2
+    exit 1
+fi
 iconset_check="$tmp/check.iconset"
 iconutil --convert iconset "$resources/$icon_file" -o "$iconset_check"
 for rep in \

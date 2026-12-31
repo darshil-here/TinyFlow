@@ -176,6 +176,8 @@ open dist/TinyFlow.app
 - `dist/TinyFlow-<version>-macos-arm64.zip`
 - `dist/SHA256SUMS-<version>.txt`
 
+The app icon is generated with `sips`/`iconutil` and losslessly recompressed by `scripts/optimize-icns.py` (Python 3 standard library only), which strips unnecessary PNG metadata and verifies that every representation decodes to identical RGBA pixels before the build continues.
+
 ### Local stable signing (optional)
 
 To preserve TCC grants across your own rebuilds, sign with a certificate in your Keychain:
