@@ -28,12 +28,12 @@ NS_ASSUME_NONNULL_BEGIN
     self.turnOffMicSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
     self.turnOffMicSwitch.target = self;
     self.turnOffMicSwitch.action = @selector(turnOffMicToggled:);
-    self.turnOffMicSwitch.toolTip = @"Release the microphone when TinyFlow is not recording.";
+    self.turnOffMicSwitch.toolTip = @"When on, release the microphone while idle. When off, keep it ready between dictations; the macOS microphone indicator stays on.";
 
     self.preferBuiltinMicSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
     self.preferBuiltinMicSwitch.target = self;
     self.preferBuiltinMicSwitch.action = @selector(preferBuiltinMicToggled:);
-    self.preferBuiltinMicSwitch.toolTip = @"Prefer the built-in microphone when available.";
+    self.preferBuiltinMicSwitch.toolTip = @"When Microphone is System Default and the default input is Bluetooth, use the Mac's built-in microphone instead.";
 
     self.otherAudioActionPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     self.otherAudioActionPopup.target = self;
@@ -54,15 +54,15 @@ NS_ASSUME_NONNULL_BEGIN
         tf_settings_popup_row(self.registry, self.pageId, @"Microphone", @"Input device used for dictation.",
                              @"mic", self.microphonePopup),
         tf_settings_switch_row(self.registry, self.pageId, @"Turn off mic when not dictating",
-                               @"Release the input device while idle to save battery and avoid active-mic indicators.",
+                               @"Release the microphone while idle. When off, TinyFlow keeps the mic ready between dictations and the macOS microphone indicator stays on.",
                                @"mic.slash", self.turnOffMicSwitch),
-        tf_settings_switch_row(self.registry, self.pageId, @"Prefer built-in microphone",
-                               @"Use the built-in microphone when one is available.",
+        tf_settings_switch_row(self.registry, self.pageId, @"Use the Mac's microphone instead of Bluetooth",
+                               @"When Microphone is System Default and the default input is Bluetooth, use the built-in microphone if one is available.",
                                @"laptopcomputer", self.preferBuiltinMicSwitch),
     ]);
     NSView *otherAudioCard = tf_settings_card(@[
-        tf_settings_popup_row(self.registry, self.pageId, @"When other audio is playing",
-                             @"Choose how TinyFlow treats media playback while dictating.",
+        tf_settings_popup_row(self.registry, self.pageId, @"While dictating",
+                             @"How TinyFlow treats other audio playing on your Mac while you dictate. Lower Volume uses 20% and restores it afterward.",
                              @"speaker.wave.2", self.otherAudioActionPopup),
     ]);
 

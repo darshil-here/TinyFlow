@@ -658,22 +658,52 @@ static void test_dock_icon_and_pages(void) {
           audio.preferBuiltinMicSwitch.state == NSControlStateValueOn &&
           [audio.otherAudioActionPopup.titleOfSelectedItem isEqualToString:@"Do Nothing"],
           "Audio page controls must reflect new defaults.");
+    check([audio.microphonePopup.accessibilityLabel isEqualToString:@"Microphone"] &&
+          [audio.turnOffMicSwitch.accessibilityLabel isEqualToString:@"Turn off mic when not dictating"] &&
+          [audio.preferBuiltinMicSwitch.accessibilityLabel isEqualToString:@"Use the Mac's microphone instead of Bluetooth"] &&
+          [audio.otherAudioActionPopup.accessibilityLabel isEqualToString:@"While dictating"],
+          "Audio controls must expose accessible labels matching their rows.");
+    check(find_entry(gSettings.registry, @"audio", @"Microphone") != nil &&
+          find_entry(gSettings.registry, @"audio", @"Turn off mic when not dictating") != nil &&
+          find_entry(gSettings.registry, @"audio", @"Use the Mac's microphone instead of Bluetooth") != nil &&
+          find_entry(gSettings.registry, @"audio", @"While dictating") != nil,
+          "Audio rows must be searchable with the requested labels.");
+    check([audio.otherAudioActionPopup.itemTitles isEqualToArray:@[@"Do Nothing", @"Mute", @"Lower Volume"]],
+          "While dictating popup must offer Do Nothing, Mute, and Lower Volume.");
+    check([audio.turnOffMicSwitch.toolTip containsString:@"microphone indicator"] &&
+          [audio.preferBuiltinMicSwitch.toolTip containsString:@"Bluetooth"],
+          "Audio switch tooltips must explain warm-idle mic indicator and Bluetooth preference.");
+
+    NSUInteger audioPrefChanges = gInputPrefsChangedCalls;
     [audio.microphonePopup selectItemWithTitle:@"MacBook Microphone"];
     [audio microphoneChanged:audio.microphonePopup];
-    check([tf_setting_microphone_uid() isEqualToString:@"builtin"],
-          "Audio microphone selection must persist the device UID.");
+    check([tf_setting_microphone_uid() isEqualToString:@"builtin"] &&
+          gInputPrefsChangedCalls == audioPrefChanges + 1,
+          "Audio microphone selection must persist the device UID and apply live.");
     audio.turnOffMicSwitch.state = NSControlStateValueOff;
     [audio turnOffMicToggled:audio.turnOffMicSwitch];
-    check(tf_setting_turn_off_mic_when_not_dictating() == NO,
-          "Audio turn-off mic switch must persist.");
+    check(tf_setting_turn_off_mic_when_not_dictating() == NO &&
+          gInputPrefsChangedCalls == audioPrefChanges + 2,
+          "Audio turn-off mic switch must persist and notify live.");
+    audio.preferBuiltinMicSwitch.state = NSControlStateValueOff;
+    [audio preferBuiltinMicToggled:audio.preferBuiltinMicSwitch];
+    check(tf_setting_prefer_builtin_mic() == NO &&
+          gInputPrefsChangedCalls == audioPrefChanges + 3,
+          "Audio built-in mic switch must persist and notify live.");
+    [audio refreshPage];
+    check(audio.preferBuiltinMicSwitch.state == NSControlStateValueOff &&
+          audio.turnOffMicSwitch.state == NSControlStateValueOff,
+          "Audio page refresh must reflect persisted switch values.");
     [audio.otherAudioActionPopup selectItemWithTitle:@"Mute"];
     [audio otherAudioActionChanged:audio.otherAudioActionPopup];
-    check(tf_setting_other_audio_action() == TFOtherAudioActionMute,
-          "Audio other-audio popup must persist Mute.");
+    check(tf_setting_other_audio_action() == TFOtherAudioActionMute &&
+          gInputPrefsChangedCalls == audioPrefChanges + 4,
+          "Audio other-audio popup must persist Mute and notify live.");
     [audio.otherAudioActionPopup selectItemWithTitle:@"Lower Volume"];
     [audio otherAudioActionChanged:audio.otherAudioActionPopup];
-    check(tf_setting_other_audio_action() == TFOtherAudioActionLowerVolume,
-          "Audio other-audio popup must persist Lower Volume.");
+    check(tf_setting_other_audio_action() == TFOtherAudioActionLowerVolume &&
+          gInputPrefsChangedCalls == audioPrefChanges + 5,
+          "Audio other-audio popup must persist Lower Volume and notify live.");
 
     // History page.
     check([history.retentionPopup.titleOfSelectedItem isEqualToString:@"7 days"] &&

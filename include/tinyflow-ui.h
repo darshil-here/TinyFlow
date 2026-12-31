@@ -30,6 +30,14 @@ typedef void (^TFAudioChunkHandler)(NSData *chunk);
 // Computes a bounded [0.0, 1.0] perceptual level from 16 kHz mono Float32 samples.
 float tf_audio_compute_level(const float * _Nullable samples, size_t sample_count);
 
+// Warm idle capture lifecycle (used when "Turn off mic when not dictating" is OFF)
+// and other-audio suppression (mute / lower volume) while dictating.
+void tf_audio_release_warm_idle(void);
+void tf_audio_preferences_changed(void);
+void tf_audio_other_audio_begin(void);
+void tf_audio_other_audio_end(void);
+void tf_audio_shutdown(void);
+
 // Each entry has a persistent "uid" and a localized "name".
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void);
 

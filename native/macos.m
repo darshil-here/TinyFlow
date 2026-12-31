@@ -1315,6 +1315,7 @@ static void tf_fn_status_callback(void) {
         active.capture = nil;
         tf_detach_preview(active, NO);
     }
+    tf_audio_shutdown();
     gReadyDelivery = nil;
     gLastTranscript = nil;
 }
@@ -1579,6 +1580,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
         [old.capture cancel];
         old.capture = nil;
         tf_detach_preview(old, NO);
+        tf_audio_other_audio_end();
     }
 
     uint64_t generation = ctx.generation;
@@ -1608,6 +1610,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
             if (generation != gCaptureGeneration) {
                 return;
             }
+            tf_audio_other_audio_end();
             if (endError == nil) {
                 tf_dispatch_capture_event(TF_CAPTURE_ENDED, generation);
             } else {
@@ -1632,6 +1635,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
 
     if (!started) {
         preview.cancelled = YES;
+        tf_audio_other_audio_end();
         gHoldOwnedCapture = NO;
         gFnSessionSuppressesOverlay = NO;
         gLastErrorDetail = err.localizedDescription.length > 0
@@ -1645,6 +1649,7 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
     ctx.capture = capture;
     ctx.preview = preview;
     gActiveCapture = ctx;
+    tf_audio_other_audio_begin();
 
     /* Warm the selected model and start live preview on the serial ASR queue. */
     if (modelPath.length > 0 && gAsrQueue != nil) {
@@ -1737,6 +1742,7 @@ BOOL tf_auto_paste_ax_trusted(void) {
 void tf_input_preferences_changed(void) {
     tf_sync_fn_tap_quietly();
     tf_sync_toggle_hotkey_from_pref();
+    tf_audio_preferences_changed();
     tf_refresh_menu();
 }
 
@@ -1865,6 +1871,7 @@ void tf_cancel_capture(void) {
         } else {
             tf_update_live_preview(nil, nil);
         }
+        tf_audio_other_audio_end();
         gLastErrorDetail = nil;
         tf_refresh_menu();
     }
@@ -1882,6 +1889,7 @@ void tf_finish_capture(void) {
             ctx.capture = nil;
             ctx.generation = generation;
         }
+        tf_audio_other_audio_end();
         /* Finish/free the live preview stream on gAsrQueue before final transcription. */
         tf_detach_preview(ctx, YES);
 
