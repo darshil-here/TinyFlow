@@ -101,6 +101,14 @@ NSArray<NSString *> *tf_toggle_shortcut_keycap_titles(TinyFlowToggleShortcut sho
 NSString *tf_toggle_shortcut_display(TinyFlowToggleShortcut shortcut);
 NSString *tf_toggle_shortcut_accessibility_label(TinyFlowToggleShortcut shortcut);
 
+// Display helpers for the configurable dictation shortcut family/side/mode.
+NSString *tf_shortcut_family_display_name(TFShortcutKeyFamily family);
+NSString *tf_shortcut_side_display_name(TFShortcutSide side);
+NSString *tf_shortcut_key_display_name(TFShortcutKeyFamily family, TFShortcutSide side);
+NSString *tf_shortcut_mode_display_name(TFShortcutMode mode);
+NSString *tf_shortcut_mode_phrase(TFShortcutKeyFamily family, TFShortcutSide side, TFShortcutMode mode);
+NSArray<NSString *> *tf_shortcut_keycap_titles(TFShortcutKeyFamily family, TFShortcutSide side);
+
 // Main-thread actions and permission indicators used by setup and settings.
 NSString *tf_bundle_version_label(void);
 NSString *tf_diagnostics_text(void);

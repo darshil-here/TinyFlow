@@ -27,8 +27,11 @@ static uint32_t tf_general_carbon_modifiers(NSEventModifierFlags flags) {
     return mods;
 }
 
-static NSString *tf_general_dictation_key_name(uint32_t key) {
-    return [NSString stringWithUTF8String:tf_dictation_key_name(key)] ?: @"Off";
+static TFShortcutSide tf_general_effective_side(TFShortcutKeyFamily family, TFShortcutSide side) {
+    if (family == TFShortcutKeyFamilyFn || family == TFShortcutKeyFamilyOff) {
+        return TFShortcutSideEither;
+    }
+    return side;
 }
 
 static NSTextField *tf_general_path_label(NSString *path) {
@@ -68,6 +71,7 @@ static NSView *tf_general_divider_row(void) {
 @property (nonatomic, strong) NSPopUpButton *shortcutSidePopup;
 @property (nonatomic, strong) NSPopUpButton *shortcutModePopup;
 
+@property (nonatomic, strong) NSStackView *dictationKeycaps;
 @property (nonatomic, strong) NSStackView *shortcutKeycaps;
 @property (nonatomic, strong) NSButton *toggleShortcutRecordButton;
 @property (nonatomic, strong) NSButton *toggleShortcutClearButton;
@@ -193,6 +197,14 @@ static NSView *tf_general_divider_row(void) {
     [self.shortcutModePopup addItemWithTitle:@"Hold or double-tap"];
     self.shortcutModePopup.lastItem.representedObject = tf_shortcut_mode_pref_value(TFShortcutModeHoldOrDoubleTap);
 
+    self.dictationKeycaps = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    self.dictationKeycaps.translatesAutoresizingMaskIntoConstraints = NO;
+    self.dictationKeycaps.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    self.dictationKeycaps.alignment = NSLayoutAttributeCenterY;
+    self.dictationKeycaps.spacing = 3.0;
+    [self.dictationKeycaps setAccessibilityElement:YES];
+    [self.dictationKeycaps setAccessibilityRole:NSAccessibilityStaticTextRole];
+
     self.shortcutKeycaps = [[NSStackView alloc] initWithFrame:NSZeroRect];
     self.shortcutKeycaps.translatesAutoresizingMaskIntoConstraints = NO;
     self.shortcutKeycaps.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -228,6 +240,9 @@ static NSView *tf_general_divider_row(void) {
         tf_settings_popup_row(self.registry, self.pageId, @"Activation",
                              @"How the dictation key starts and stops recording.", @"hand.tap",
                              self.shortcutModePopup),
+        tf_settings_button_row(self.registry, self.pageId, @"Shortcut preview",
+                               @"Current dictation key and activation mode.", @"keyboard.badge.ellipsis",
+                               self.dictationKeycaps),
         tf_settings_button_row(self.registry, self.pageId, @"Toggle shortcut",
                                @"Optional global start/stop shortcut. Does not require Input Monitoring.",
                                @"command", shortcutTrailing),
@@ -544,9 +559,35 @@ static NSView *tf_general_divider_row(void) {
 
 #pragma mark - Shortcut Controls
 
+- (void)refreshDictationKeycapDisplay {
+    TFShortcutKeyFamily family = tf_setting_shortcut_key_family();
+    TFShortcutSide side = tf_general_effective_side(family, tf_setting_shortcut_side());
+    TFShortcutMode mode = tf_setting_shortcut_mode();
+    for (NSView *view in [self.dictationKeycaps.arrangedSubviews copy]) {
+        [self.dictationKeycaps removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSArray<NSString *> *titles = tf_shortcut_keycap_titles(family, side);
+    if (titles.count == 0) {
+        [self.dictationKeycaps addArrangedSubview:[[TFSettingKeycapView alloc] initWithTitle:@"Off"]];
+    } else {
+        for (NSString *title in titles) {
+            [self.dictationKeycaps addArrangedSubview:[[TFSettingKeycapView alloc] initWithTitle:title]];
+        }
+    }
+    NSString *phrase = tf_shortcut_mode_phrase(family, side, mode);
+    if (family == TFShortcutKeyFamilyOff || phrase.length == 0) {
+        [self.dictationKeycaps setAccessibilityLabel:@"Dictation shortcut is off"];
+        self.dictationKeycaps.toolTip = @"The dictation shortcut is off.";
+    } else {
+        [self.dictationKeycaps setAccessibilityLabel:phrase];
+        self.dictationKeycaps.toolTip = [NSString stringWithFormat:@"%@ starts or stops dictation.", phrase];
+    }
+}
+
 - (void)refreshShortcutControls {
     TFShortcutKeyFamily family = tf_setting_shortcut_key_family();
-    TFShortcutSide side = tf_setting_shortcut_side();
+    TFShortcutSide side = tf_general_effective_side(family, tf_setting_shortcut_side());
     TFShortcutMode mode = tf_setting_shortcut_mode();
     NSString *familyValue = tf_shortcut_key_family_pref_value(family);
     for (NSMenuItem *item in self.shortcutKeyPopup.itemArray) {
@@ -573,13 +614,22 @@ static NSView *tf_general_divider_row(void) {
     self.shortcutSidePopup.enabled = sideRelevant;
     self.shortcutModePopup.enabled = (family != TFShortcutKeyFamilyOff);
     self.shortcutKeyPopup.toolTip = self.shortcutKeyPopup.titleOfSelectedItem;
-    self.shortcutSidePopup.toolTip = self.shortcutSidePopup.titleOfSelectedItem;
-    self.shortcutModePopup.toolTip = self.shortcutModePopup.titleOfSelectedItem;
+    self.shortcutSidePopup.toolTip = sideRelevant
+        ? self.shortcutSidePopup.titleOfSelectedItem
+        : (family == TFShortcutKeyFamilyFn ? @"Fn is a single key; side is Either." : @"Dictation shortcut is off.");
+    self.shortcutModePopup.toolTip = self.shortcutModePopup.enabled
+        ? self.shortcutModePopup.titleOfSelectedItem
+        : @"Dictation shortcut is off.";
+    [self refreshDictationKeycapDisplay];
 }
 
 - (void)shortcutKeyChanged:(NSPopUpButton *)sender {
     TFShortcutKeyFamily family = tf_shortcut_key_family_from_pref_value(tf_settings_popup_value(sender));
     tf_set_pref_shortcut_key_family(family);
+    if ((family == TFShortcutKeyFamilyFn || family == TFShortcutKeyFamilyOff) &&
+        tf_setting_shortcut_side() != TFShortcutSideEither) {
+        tf_set_pref_shortcut_side(TFShortcutSideEither);
+    }
     if (family != TFShortcutKeyFamilyOff && !tf_fn_access_ready()) {
         tf_request_fn_access();
         [self resetPermissionPollBudget];
@@ -838,7 +888,7 @@ static NSView *tf_general_divider_row(void) {
 - (BOOL)hasPendingEnabledPermission {
     AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     BOOL micReady = (mic == AVAuthorizationStatusAuthorized);
-    BOOL modifierOn = (tf_setting_dictation_key() != TF_DICTATION_KEY_OFF);
+    BOOL modifierOn = (tf_setting_shortcut_key_family() != TFShortcutKeyFamilyOff);
     BOOL fnReady = tf_fn_access_ready();
     BOOL axOn = tf_setting_auto_paste();
     BOOL axFullReady = (tf_auto_paste_access_ready() && tf_auto_paste_ax_trusted());
@@ -946,9 +996,10 @@ static NSView *tf_general_divider_row(void) {
 
     BOOL fnReady = tf_fn_access_ready();
     BOOL fnListenGranted = tf_fn_listen_access_granted();
-    uint32_t dictationKey = tf_setting_dictation_key();
-    BOOL fnOn = (dictationKey != TF_DICTATION_KEY_OFF);
-    NSString *keyName = tf_general_dictation_key_name(dictationKey);
+    TFShortcutKeyFamily shortcutFamily = tf_setting_shortcut_key_family();
+    BOOL fnOn = (shortcutFamily != TFShortcutKeyFamilyOff);
+    NSString *keyName = tf_shortcut_key_display_name(
+        shortcutFamily, tf_general_effective_side(shortcutFamily, tf_setting_shortcut_side()));
     NSString *ft = !fnOn ? @"Off"
                  : fnReady ? @"Ready"
                  : fnListenGranted ? @"Listener inactive"

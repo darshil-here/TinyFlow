@@ -204,6 +204,194 @@ int main(void) {
     expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 20,
            TF_FN_ACTION_NONE, "Off ignores trigger release");
 
+    /* New family/side/mode model: every family and side matches the right keycodes. */
+    const int families[] = {
+        TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_FAMILY_COMMAND,
+        TF_SHORTCUT_FAMILY_CONTROL, TF_SHORTCUT_FAMILY_SHIFT, TF_SHORTCUT_FAMILY_OFF,
+    };
+    const int sides[] = {
+        TF_SHORTCUT_SIDE_LEFT, TF_SHORTCUT_SIDE_RIGHT, TF_SHORTCUT_SIDE_EITHER,
+    };
+    for (size_t fi = 0; fi < sizeof(families) / sizeof(families[0]); fi++) {
+        int family = families[fi];
+        uint64_t familyFlag = tf_shortcut_family_flag_mask(family);
+        for (size_t si = 0; si < sizeof(sides) / sizeof(sides[0]); si++) {
+            int side = sides[si];
+            tf_fn_state_configure_shortcut(&state, family, side, TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+            if (family == TF_SHORTCUT_FAMILY_FN) {
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, familyFlag, 0,
+                       TF_FN_ACTION_HOLD_START, "Fn press matches configured Fn");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, 0, 200,
+                       TF_FN_ACTION_HOLD_END, "Fn release ends hold");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Option, kCGEventFlagMaskAlternate, 300,
+                       TF_FN_ACTION_NONE, "Fn config ignores Option");
+            } else if (family == TF_SHORTCUT_FAMILY_OFF) {
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_RightOption, kCGEventFlagMaskAlternate, 0,
+                       TF_FN_ACTION_NONE, "Off ignores Right Option");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Option, kCGEventFlagMaskAlternate, 20,
+                       TF_FN_ACTION_NONE, "Off ignores Left Option");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, kCGEventFlagMaskSecondaryFn, 40,
+                       TF_FN_ACTION_NONE, "Off ignores Fn");
+            } else {
+                int64_t left = tf_shortcut_family_left_keycode(family);
+                int64_t right = tf_shortcut_family_right_keycode(family);
+                int leftMatches = (side == TF_SHORTCUT_SIDE_LEFT || side == TF_SHORTCUT_SIDE_EITHER);
+                int rightMatches = (side == TF_SHORTCUT_SIDE_RIGHT || side == TF_SHORTCUT_SIDE_EITHER);
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, left, familyFlag, 0,
+                       leftMatches ? TF_FN_ACTION_HOLD_START : TF_FN_ACTION_NONE,
+                       "Family/side left keycode press");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, left, 0, 200,
+                       leftMatches ? TF_FN_ACTION_HOLD_END : TF_FN_ACTION_NONE,
+                       "Family/side left keycode release");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, right, familyFlag, 300,
+                       rightMatches ? TF_FN_ACTION_HOLD_START : TF_FN_ACTION_NONE,
+                       "Family/side right keycode press");
+                expect(&state, TF_FN_EVENT_FLAGS_CHANGED, right, 0, 500,
+                       rightMatches ? TF_FN_ACTION_HOLD_END : TF_FN_ACTION_NONE,
+                       "Family/side right keycode release");
+            }
+        }
+    }
+
+    /* Hold-only: quick single/double taps never toggle; hold works. */
+    tf_fn_state_configure_shortcut(&state, TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_RIGHT, TF_SHORTCUT_MODE_HOLD);
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 0,
+           TF_FN_ACTION_HOLD_START, "Hold mode quick tap press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 30,
+           TF_FN_ACTION_HOLD_END, "Hold mode quick tap release cancels pending hold");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 100,
+           TF_FN_ACTION_HOLD_START, "Hold mode second quick tap press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 130,
+           TF_FN_ACTION_HOLD_END, "Hold mode second quick tap release does not toggle");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 1000,
+           TF_FN_ACTION_HOLD_START, "Hold mode hold press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 1200,
+           TF_FN_ACTION_HOLD_END, "Hold mode hold release");
+
+    /* Double-tap-only: holding does not start hold; double-tap toggles start/stop. */
+    tf_fn_state_configure_shortcut(&state, TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_RIGHT, TF_SHORTCUT_MODE_DOUBLE_TAP);
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 0,
+           TF_FN_ACTION_NONE, "Double-tap mode press does not start hold");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 30,
+           TF_FN_ACTION_NONE, "Double-tap mode single quick release ignored");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 1000,
+           TF_FN_ACTION_NONE, "Double-tap mode hold press still none");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 1200,
+           TF_FN_ACTION_NONE, "Double-tap mode hold release none");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 2000,
+           TF_FN_ACTION_NONE, "Double-tap start first press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 2030,
+           TF_FN_ACTION_NONE, "Double-tap start first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 2100,
+           TF_FN_ACTION_NONE, "Double-tap start second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 2130,
+           TF_FN_ACTION_TOGGLE, "Double-tap start second quick release toggles");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 3000,
+           TF_FN_ACTION_NONE, "Double-tap stop first press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 3030,
+           TF_FN_ACTION_NONE, "Double-tap stop first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 3100,
+           TF_FN_ACTION_NONE, "Double-tap stop second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 3130,
+           TF_FN_ACTION_TOGGLE, "Double-tap stop toggles again");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 4000,
+           TF_FN_ACTION_NONE, "Double-tap second-press-held first press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 4030,
+           TF_FN_ACTION_NONE, "Double-tap second-press-held first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 4100,
+           TF_FN_ACTION_NONE, "Double-tap second-press-held second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 4300,
+           TF_FN_ACTION_NONE, "Double-tap second press held does not toggle or start hold");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 4400,
+           TF_FN_ACTION_NONE, "Double-tap fresh first press after held second");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 4430,
+           TF_FN_ACTION_NONE, "Double-tap fresh first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 4500,
+           TF_FN_ACTION_NONE, "Double-tap fresh second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 4530,
+           TF_FN_ACTION_TOGGLE, "Double-tap works again after held second press");
+
+    /* Double-tap chord cancel clears a pending candidate. */
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 5000,
+           TF_FN_ACTION_NONE, "Double-tap chord first press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 5030,
+           TF_FN_ACTION_NONE, "Double-tap chord first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 5100,
+           TF_FN_ACTION_NONE, "Double-tap chord second press");
+    expect(&state, TF_FN_EVENT_KEY_DOWN, kVK_F1, opt, 5120,
+           TF_FN_ACTION_NONE, "Chord key during double-tap candidate cancels");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 5140,
+           TF_FN_ACTION_NONE, "Double-tap release after chord does not toggle");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 5600,
+           TF_FN_ACTION_NONE, "Double-tap fresh press after chord");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 5630,
+           TF_FN_ACTION_NONE, "Double-tap fresh release after chord");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 5700,
+           TF_FN_ACTION_NONE, "Double-tap second press after chord");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 5730,
+           TF_FN_ACTION_TOGGLE, "Double-tap toggles once after chord clears");
+
+    /* Double-tap pre-held modifier prevents double-tap candidate. */
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Shift, shift, 6000,
+           TF_FN_ACTION_NONE, "Double-tap pre-held Shift");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt | shift, 6020,
+           TF_FN_ACTION_NONE, "Double-tap with pre-held Shift does not start candidate");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, shift, 6050,
+           TF_FN_ACTION_NONE, "Double-tap release with Shift held");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Shift, 0, 6070,
+           TF_FN_ACTION_NONE, "Double-tap Shift release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 6100,
+           TF_FN_ACTION_NONE, "Double-tap after pre-held chord first press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 6130,
+           TF_FN_ACTION_NONE, "Double-tap after pre-held chord first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, opt, 6200,
+           TF_FN_ACTION_NONE, "Double-tap after pre-held chord second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightOpt, 0, 6230,
+           TF_FN_ACTION_TOGGLE, "Double-tap still works after chord clears");
+
+    /* Hold or double-tap with Either Command: both sides trigger, hold and toggle work. */
+    const uint64_t cmd = kCGEventFlagMaskCommand;
+    const int64_t leftCmd = kVK_Command;
+    const int64_t rightCmd = kVK_RightCommand;
+    tf_fn_state_configure_shortcut(&state, TF_SHORTCUT_FAMILY_COMMAND, TF_SHORTCUT_SIDE_EITHER,
+                                   TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftCmd, cmd, 0,
+           TF_FN_ACTION_HOLD_START, "Either Command left press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftCmd, 0, 30,
+           TF_FN_ACTION_HOLD_END, "Either Command left single tap ignored");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, cmd, 100,
+           TF_FN_ACTION_HOLD_START, "Either Command right press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, 0, 130,
+           TF_FN_ACTION_TOGGLE, "Either Command right second quick tap toggles");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, cmd, 500,
+           TF_FN_ACTION_HOLD_START, "Either Command hold press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, 0, 700,
+           TF_FN_ACTION_HOLD_END, "Either Command hold release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftOpt, opt, 800,
+           TF_FN_ACTION_NONE, "Either Command ignores Option");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftOpt, 0, 810,
+           TF_FN_ACTION_NONE, "Either Command ignores Option release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, cmd, 1000,
+           TF_FN_ACTION_HOLD_START, "Either Command held-second first tap press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, rightCmd, 0, 1030,
+           TF_FN_ACTION_HOLD_END, "Either Command held-second first tap release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftCmd, cmd, 1100,
+           TF_FN_ACTION_HOLD_START, "Either Command held-second second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, leftCmd, 0, 1300,
+           TF_FN_ACTION_HOLD_END, "Either Command held-second release is hold, not toggle");
+
+    /* Fn with Double-tap-only works on the single Function key. */
+    tf_fn_state_configure_shortcut(&state, TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_LEFT,
+                                   TF_SHORTCUT_MODE_DOUBLE_TAP);
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, kCGEventFlagMaskSecondaryFn, 0,
+           TF_FN_ACTION_NONE, "Fn double-tap press does not start hold");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, 0, 30,
+           TF_FN_ACTION_NONE, "Fn double-tap first release");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, kCGEventFlagMaskSecondaryFn, 100,
+           TF_FN_ACTION_NONE, "Fn double-tap second press");
+    expect(&state, TF_FN_EVENT_FLAGS_CHANGED, kVK_Function, 0, 130,
+           TF_FN_ACTION_TOGGLE, "Fn double-tap second release toggles");
+
     puts("Modifier gesture sequences passed.");
     return EXIT_SUCCESS;
 }

@@ -221,8 +221,16 @@ static NSString *tf_popup_value(NSPopUpButton *popup) {
     return [obj isKindOfClass:[NSString class]] ? (NSString *)obj : @"";
 }
 
-static NSString *tf_dictation_key_name_string(uint32_t key) {
-    return [NSString stringWithUTF8String:tf_dictation_key_name(key)] ?: @"Off";
+static TFShortcutSide tf_interface_effective_side(TFShortcutKeyFamily family, TFShortcutSide side) {
+    if (family == TFShortcutKeyFamilyFn || family == TFShortcutKeyFamilyOff) {
+        return TFShortcutSideEither;
+    }
+    return side;
+}
+
+static NSString *tf_current_dictation_key_name(void) {
+    TFShortcutKeyFamily family = tf_setting_shortcut_key_family();
+    return tf_shortcut_key_display_name(family, tf_interface_effective_side(family, tf_setting_shortcut_side()));
 }
 
 static void tf_style_toggle(NSButton *btn, uint32_t status) {
@@ -696,9 +704,8 @@ static void tf_language_start_install(NSString *code) {
         shown = [@"Press ⌘V" stringByAppendingString:suffix];
     } else if (shown.length == 0) {
         if (status == TF_RECORDING) {
-            uint32_t key = tf_setting_dictation_key();
-            if (key != TF_DICTATION_KEY_OFF) {
-                shown = [NSString stringWithFormat:@"Release %@ or press Esc to cancel", tf_dictation_key_name_string(key)];
+            if (tf_setting_shortcut_key_family() != TFShortcutKeyFamilyOff) {
+                shown = [NSString stringWithFormat:@"Release %@ or press Esc to cancel", tf_current_dictation_key_name()];
             } else {
                 TinyFlowToggleShortcut shortcut = tf_setting_toggle_shortcut();
                 shown = tf_toggle_shortcut_is_none(shortcut)
@@ -2380,10 +2387,10 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
         [page.bottomAnchor constraintLessThanOrEqualToAnchor:self.stepHost.bottomAnchor],
     ]];
 
-    uint32_t setupKey = tf_setting_dictation_key();
-    NSString *keyHeading = (setupKey == TF_DICTATION_KEY_OFF)
+    TFShortcutKeyFamily setupFamily = tf_setting_shortcut_key_family();
+    NSString *keyHeading = (setupFamily == TFShortcutKeyFamilyOff)
         ? @"Set up dictation key"
-        : [NSString stringWithFormat:@"Set up %@", tf_dictation_key_name_string(setupKey)];
+        : [NSString stringWithFormat:@"Set up %@", tf_current_dictation_key_name()];
     NSArray<NSString *> *headings = @[@"Download the speech model", @"Connect your microphone",
                                      @"Try dictation", @"Set up Auto-Paste",
                                      keyHeading, @"Start using TinyFlow"];
@@ -2414,10 +2421,10 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 - (void)refreshPermissions {
     AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     BOOL micReady = mic == AVAuthorizationStatusAuthorized;
-    uint32_t dictationKey = tf_setting_dictation_key();
-    BOOL fnOn = (dictationKey != TF_DICTATION_KEY_OFF);
-    NSString *keyName = tf_dictation_key_name_string(dictationKey);
-    BOOL doubleTapEnabled = tf_setting_double_tap_enabled();
+    TFShortcutKeyFamily shortcutFamily = tf_setting_shortcut_key_family();
+    TFShortcutMode shortcutMode = tf_setting_shortcut_mode();
+    BOOL fnOn = (shortcutFamily != TFShortcutKeyFamilyOff);
+    NSString *keyName = tf_current_dictation_key_name();
     BOOL fnReady = fnOn && tf_fn_access_ready();
     BOOL fnAllowed = fnOn && tf_fn_listen_access_granted();
     BOOL pasteOn = tf_setting_auto_paste();
@@ -2437,15 +2444,19 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     self.micRepair.hidden = !tf_mic_denied(mic);
 
     if (!fnOn) {
-        self.fnInstructions.stringValue = @"Dictation key is off in TinyFlow Settings. Choose Right Option (or another key) there to use hold-to-talk and double-tap.";
-    } else if (doubleTapEnabled) {
-        self.fnInstructions.stringValue = [NSString stringWithFormat:
-            @"Hold %@ to speak and release it to transcribe. Double-tap %@ to start or stop. macOS requires Input Monitoring for this shortcut.",
-            keyName, keyName];
-    } else {
+        self.fnInstructions.stringValue = @"Dictation key is off in TinyFlow Settings. Choose Right Option (or another key) there to use your dictation shortcut.";
+    } else if (shortcutMode == TFShortcutModeHold) {
         self.fnInstructions.stringValue = [NSString stringWithFormat:
             @"Hold %@ to speak and release it to transcribe. macOS requires Input Monitoring for this shortcut.",
             keyName];
+    } else if (shortcutMode == TFShortcutModeDoubleTap) {
+        self.fnInstructions.stringValue = [NSString stringWithFormat:
+            @"Double-tap %@ to start or stop dictation. macOS requires Input Monitoring for this shortcut.",
+            keyName];
+    } else {
+        self.fnInstructions.stringValue = [NSString stringWithFormat:
+            @"Hold %@ to speak and release it to transcribe. Double-tap %@ to start or stop. macOS requires Input Monitoring for this shortcut.",
+            keyName, keyName];
     }
 
     BOOL fnNeedsAttention = fnOn && !fnReady;
@@ -2485,9 +2496,13 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     if (!micReady) {
         self.practiceHelp.stringValue = @"Go back to allow microphone access before trying dictation. You can also finish setup and return later.";
     } else if (fnReady) {
-        self.practiceHelp.stringValue = doubleTapEnabled
-            ? [NSString stringWithFormat:@"Click Start Dictation, or hold or double-tap %@. Press Esc to cancel. Your transcript stays in this window.", keyName]
-            : [NSString stringWithFormat:@"Click Start Dictation, or hold %@. Press Esc to cancel. Your transcript stays in this window.", keyName];
+        if (shortcutMode == TFShortcutModeHold) {
+            self.practiceHelp.stringValue = [NSString stringWithFormat:@"Click Start Dictation, or hold %@. Press Esc to cancel. Your transcript stays in this window.", keyName];
+        } else if (shortcutMode == TFShortcutModeDoubleTap) {
+            self.practiceHelp.stringValue = [NSString stringWithFormat:@"Click Start Dictation, or double-tap %@ to start or stop. Press Esc to cancel. Your transcript stays in this window.", keyName];
+        } else {
+            self.practiceHelp.stringValue = [NSString stringWithFormat:@"Click Start Dictation, or hold or double-tap %@. Press Esc to cancel. Your transcript stays in this window.", keyName];
+        }
     } else if (toggleReady) {
         self.practiceHelp.stringValue = [NSString stringWithFormat:@"Click Start Dictation or press %@. Press Esc to cancel. Your transcript stays in this window.", toggleDisplay];
     } else {
@@ -2499,14 +2514,18 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     NSString *finishShortcutText = @"";
     if (micReady) {
         if (fnReady) {
-            if (doubleTapEnabled) {
-                finishShortcutText = [NSString stringWithFormat:
-                    @"Click Done, put your cursor in a text field in another app, then hold %@ while you speak, release to transcribe, or double-tap %@ to start and stop.",
-                    keyName, keyName];
-            } else {
+            if (shortcutMode == TFShortcutModeHold) {
                 finishShortcutText = [NSString stringWithFormat:
                     @"Click Done, put your cursor in a text field in another app, then hold %@ while you speak and release to transcribe.",
                     keyName];
+            } else if (shortcutMode == TFShortcutModeDoubleTap) {
+                finishShortcutText = [NSString stringWithFormat:
+                    @"Click Done, put your cursor in a text field in another app, then double-tap %@ to start and stop.",
+                    keyName];
+            } else {
+                finishShortcutText = [NSString stringWithFormat:
+                    @"Click Done, put your cursor in a text field in another app, then hold %@ while you speak, release to transcribe, or double-tap %@ to start and stop.",
+                    keyName, keyName];
             }
             if (toggleReady) {
                 finishShortcutText = [finishShortcutText stringByAppendingFormat:@" You can also press %@.", toggleDisplay];

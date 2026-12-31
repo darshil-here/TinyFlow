@@ -141,6 +141,9 @@ NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_setting_microphone_uid(void) { return @""; }
 uint32_t tf_setting_dictation_key(void) { return TF_DICTATION_KEY_RIGHT_OPTION; }
 BOOL tf_setting_double_tap_enabled(void) { return YES; }
+TFShortcutKeyFamily tf_setting_shortcut_key_family(void) { return TFShortcutKeyFamilyOption; }
+TFShortcutSide tf_setting_shortcut_side(void) { return TFShortcutSideRight; }
+TFShortcutMode tf_setting_shortcut_mode(void) { return TFShortcutModeHoldOrDoubleTap; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return tf_toggle_shortcut_none(); }
 BOOL tf_setting_auto_paste(void) { return YES; }
 BOOL tf_setting_setup_completed(void) { return NO; }

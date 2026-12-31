@@ -551,6 +551,11 @@ static void test_dock_icon_and_pages(void) {
           [general.shortcutSidePopup.titleOfSelectedItem isEqualToString:@"Right"] &&
           [general.shortcutModePopup.titleOfSelectedItem isEqualToString:@"Hold or double-tap"],
           "General shortcut controls must show Option + Right + Hold or double-tap defaults.");
+    check(general.shortcutSidePopup.enabled && general.shortcutModePopup.enabled,
+          "Side and mode controls must be enabled for Option.");
+    check([general.dictationKeycaps.accessibilityLabel isEqualToString:@"Hold or double-tap Right Option"] &&
+          general.dictationKeycaps.arrangedSubviews.count == 2,
+          "General shortcut preview must describe Hold or double-tap Right Option with keycaps.");
     check(general.autoPasteSwitch.state == NSControlStateValueOn,
           "General Auto-paste switch must default ON.");
     check([general.shortcutKeycaps.accessibilityLabel isEqualToString:@"No toggle shortcut set"] &&
@@ -570,6 +575,80 @@ static void test_dock_icon_and_pages(void) {
     check(tf_setting_double_tap_enabled() == NO &&
           tf_setting_shortcut_mode() == TFShortcutModeHold,
           "General activation selector must wire to shortcut mode prefs.");
+    check([general.dictationKeycaps.accessibilityLabel isEqualToString:@"Dictation shortcut is off"] &&
+          general.dictationKeycaps.arrangedSubviews.count == 1,
+          "Off family must show Off preview and off accessibility label.");
+    check(!general.shortcutSidePopup.enabled && !general.shortcutModePopup.enabled &&
+          [general.shortcutSidePopup.titleOfSelectedItem isEqualToString:@"Either"],
+          "Off family must disable side/mode and show Either.");
+
+    /* Every family/side/mode combination updates prefs, legacy coherence, and preview. */
+    NSUInteger inputChangesBefore = gInputPrefsChangedCalls;
+    [general.shortcutKeyPopup selectItemWithTitle:@"Command (⌘)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    [general.shortcutSidePopup selectItemWithTitle:@"Either"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutModePopup selectItemWithTitle:@"Double-tap"];
+    [general shortcutModeChanged:general.shortcutModePopup];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyCommand &&
+          tf_setting_shortcut_side() == TFShortcutSideEither &&
+          tf_setting_shortcut_mode() == TFShortcutModeDoubleTap &&
+          tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_COMMAND &&
+          tf_setting_double_tap_enabled() == YES,
+          "Command + Either + Double-tap must persist and stay legacy-coherent.");
+    check(gInputPrefsChangedCalls >= inputChangesBefore + 3,
+          "General shortcut control changes must notify input preferences live.");
+    check([general.dictationKeycaps.accessibilityLabel isEqualToString:@"Double-tap Either Command"] &&
+          general.shortcutSidePopup.enabled && general.shortcutModePopup.enabled,
+          "General preview must describe Double-tap Either Command.");
+
+    [general.shortcutKeyPopup selectItemWithTitle:@"Fn (Globe)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyFn &&
+          tf_setting_shortcut_side() == TFShortcutSideEither &&
+          tf_setting_dictation_key() == TF_DICTATION_KEY_FN,
+          "Fn must force Either side and stay legacy-coherent.");
+    check(!general.shortcutSidePopup.enabled &&
+          [general.shortcutSidePopup.titleOfSelectedItem isEqualToString:@"Either"] &&
+          general.shortcutModePopup.enabled &&
+          [general.dictationKeycaps.accessibilityLabel isEqualToString:@"Double-tap Fn (Globe)"],
+          "Fn must disable side as Either and show accurate preview.");
+
+    [general.shortcutKeyPopup selectItemWithTitle:@"Control (⌃)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    [general.shortcutSidePopup selectItemWithTitle:@"Left"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutModePopup selectItemWithTitle:@"Hold"];
+    [general shortcutModeChanged:general.shortcutModePopup];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyControl &&
+          tf_setting_shortcut_side() == TFShortcutSideLeft &&
+          tf_setting_shortcut_mode() == TFShortcutModeHold &&
+          [general.dictationKeycaps.accessibilityLabel isEqualToString:@"Hold Left Control"],
+          "Control + Left + Hold must persist and preview accurately.");
+
+    [general.shortcutKeyPopup selectItemWithTitle:@"Shift (⇧)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    [general.shortcutSidePopup selectItemWithTitle:@"Either"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutModePopup selectItemWithTitle:@"Hold or double-tap"];
+    [general shortcutModeChanged:general.shortcutModePopup];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyShift &&
+          tf_setting_shortcut_side() == TFShortcutSideEither &&
+          tf_setting_shortcut_mode() == TFShortcutModeHoldOrDoubleTap &&
+          [general.dictationKeycaps.accessibilityLabel isEqualToString:@"Hold or double-tap Either Shift"],
+          "Shift + Either + Hold or double-tap must persist and preview accurately.");
+
+    [general.shortcutKeyPopup selectItemWithTitle:@"Option (⌥)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    [general.shortcutSidePopup selectItemWithTitle:@"Right"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutModePopup selectItemWithTitle:@"Hold or double-tap"];
+    [general shortcutModeChanged:general.shortcutModePopup];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyOption &&
+          tf_setting_shortcut_side() == TFShortcutSideRight &&
+          tf_setting_shortcut_mode() == TFShortcutModeHoldOrDoubleTap &&
+          [general.dictationKeycaps.accessibilityLabel isEqualToString:@"Hold or double-tap Right Option"],
+          "Returning to default Option + Right + Hold or double-tap must restore preview.");
 
     // Audio page.
     check(audio.microphonePopup.numberOfItems >= 2 &&

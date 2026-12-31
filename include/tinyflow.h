@@ -64,9 +64,35 @@ enum TinyFlowDictationKey {
     TF_DICTATION_KEY_RIGHT_SHIFT = 6,
 };
 
+/* Numeric shortcut contract shared with TFShortcutKeyFamily/Side/Mode. */
+enum TinyFlowShortcutFamilyValue {
+    TF_SHORTCUT_FAMILY_OPTION = 0,
+    TF_SHORTCUT_FAMILY_FN = 1,
+    TF_SHORTCUT_FAMILY_COMMAND = 2,
+    TF_SHORTCUT_FAMILY_CONTROL = 3,
+    TF_SHORTCUT_FAMILY_SHIFT = 4,
+    TF_SHORTCUT_FAMILY_OFF = 5,
+};
+
+enum TinyFlowShortcutSideValue {
+    TF_SHORTCUT_SIDE_LEFT = 0,
+    TF_SHORTCUT_SIDE_RIGHT = 1,
+    TF_SHORTCUT_SIDE_EITHER = 2,
+};
+
+enum TinyFlowShortcutModeValue {
+    TF_SHORTCUT_MODE_HOLD = 0,
+    TF_SHORTCUT_MODE_DOUBLE_TAP = 1,
+    TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP = 2,
+};
+
 typedef struct TinyFlowFnState {
     uint32_t trigger_key;
     uint8_t double_tap_enabled;
+    int32_t key_family;
+    int32_t key_side;
+    int32_t mode;
+    int64_t active_keycode;
     uint8_t trigger_down;
     uint8_t hold_active;
     uint8_t combo_cancelled;
@@ -104,6 +130,12 @@ const char *tf_dictation_key_name(uint32_t key);
 int64_t tf_dictation_key_keycode(uint32_t key);
 uint64_t tf_dictation_key_flag_mask(uint32_t key);
 
+/* Family/side/mode shortcut model (implemented in native/shortcuts.m). */
+uint64_t tf_shortcut_family_flag_mask(int family);
+int64_t tf_shortcut_family_left_keycode(int family);
+int64_t tf_shortcut_family_right_keycode(int family);
+int tf_shortcut_keycode_matches(int family, int side, int64_t keycode);
+
 /* Optional Carbon toggle shortcut validation/encoding helpers. */
 TinyFlowToggleShortcut tf_toggle_shortcut_none(void);
 int tf_toggle_shortcut_is_none(TinyFlowToggleShortcut shortcut);
@@ -116,6 +148,7 @@ int tf_toggle_shortcut_decode(const char *text, TinyFlowToggleShortcut *out);
 /* Pure modifier hold/double-tap gesture recognizer (safe to test without CGEventTap). */
 void tf_fn_state_reset(TinyFlowFnState *state);
 void tf_fn_state_configure(TinyFlowFnState *state, uint32_t trigger_key, int double_tap_enabled);
+void tf_fn_state_configure_shortcut(TinyFlowFnState *state, int family, int side, int mode);
 uint32_t tf_fn_state_step(TinyFlowFnState *state,
                           uint32_t event_kind,
                           int64_t keycode,
@@ -126,6 +159,7 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
 void tf_fn_tap_configure(TFFnActionCallback on_action,
                          TFFnStatusCallback on_status_changed);
 void tf_fn_tap_set_trigger(uint32_t trigger_key, int double_tap_enabled);
+void tf_fn_tap_set_shortcut(int family, int side, int mode);
 int tf_fn_tap_is_active(void);
 uint32_t tf_fn_tap_status(void);
 int tf_fn_tap_access_granted(void);

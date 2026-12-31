@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../include/tinyflow.h"
+#include "../include/tinyflow-ui.h"
 
 /* Pure shortcut model shared by the UI, event tap, Carbon registration, and tests. */
 
@@ -88,6 +88,126 @@ uint64_t tf_dictation_key_flag_mask(uint32_t key) {
         default:
             return 0;
     }
+}
+
+uint64_t tf_shortcut_family_flag_mask(int family) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_OPTION: return kCGEventFlagMaskAlternate;
+        case TF_SHORTCUT_FAMILY_FN: return kCGEventFlagMaskSecondaryFn;
+        case TF_SHORTCUT_FAMILY_COMMAND: return kCGEventFlagMaskCommand;
+        case TF_SHORTCUT_FAMILY_CONTROL: return kCGEventFlagMaskControl;
+        case TF_SHORTCUT_FAMILY_SHIFT: return kCGEventFlagMaskShift;
+        case TF_SHORTCUT_FAMILY_OFF:
+        default:
+            return 0;
+    }
+}
+
+int64_t tf_shortcut_family_left_keycode(int family) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_OPTION: return kVK_Option;
+        case TF_SHORTCUT_FAMILY_FN: return kVK_Function;
+        case TF_SHORTCUT_FAMILY_COMMAND: return kVK_Command;
+        case TF_SHORTCUT_FAMILY_CONTROL: return kVK_Control;
+        case TF_SHORTCUT_FAMILY_SHIFT: return kVK_Shift;
+        case TF_SHORTCUT_FAMILY_OFF:
+        default:
+            return -1;
+    }
+}
+
+int64_t tf_shortcut_family_right_keycode(int family) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_OPTION: return kVK_RightOption;
+        case TF_SHORTCUT_FAMILY_FN: return kVK_Function;
+        case TF_SHORTCUT_FAMILY_COMMAND: return kVK_RightCommand;
+        case TF_SHORTCUT_FAMILY_CONTROL: return kVK_RightControl;
+        case TF_SHORTCUT_FAMILY_SHIFT: return kVK_RightShift;
+        case TF_SHORTCUT_FAMILY_OFF:
+        default:
+            return -1;
+    }
+}
+
+int tf_shortcut_keycode_matches(int family, int side, int64_t keycode) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_FN:
+            return keycode == kVK_Function ? 1 : 0;
+        case TF_SHORTCUT_FAMILY_OPTION:
+        case TF_SHORTCUT_FAMILY_COMMAND:
+        case TF_SHORTCUT_FAMILY_CONTROL:
+        case TF_SHORTCUT_FAMILY_SHIFT: {
+            int64_t left = tf_shortcut_family_left_keycode(family);
+            int64_t right = tf_shortcut_family_right_keycode(family);
+            if (side == TF_SHORTCUT_SIDE_LEFT) return keycode == left ? 1 : 0;
+            if (side == TF_SHORTCUT_SIDE_EITHER) return (keycode == left || keycode == right) ? 1 : 0;
+            return keycode == right ? 1 : 0;
+        }
+        case TF_SHORTCUT_FAMILY_OFF:
+        default:
+            return 0;
+    }
+}
+
+NSString *tf_shortcut_family_display_name(TFShortcutKeyFamily family) {
+    switch (family) {
+        case TFShortcutKeyFamilyOption: return @"Option";
+        case TFShortcutKeyFamilyFn: return @"Fn";
+        case TFShortcutKeyFamilyCommand: return @"Command";
+        case TFShortcutKeyFamilyControl: return @"Control";
+        case TFShortcutKeyFamilyShift: return @"Shift";
+        case TFShortcutKeyFamilyOff: return @"Off";
+    }
+    return @"Option";
+}
+
+NSString *tf_shortcut_side_display_name(TFShortcutSide side) {
+    switch (side) {
+        case TFShortcutSideLeft: return @"Left";
+        case TFShortcutSideRight: return @"Right";
+        case TFShortcutSideEither: return @"Either";
+    }
+    return @"Right";
+}
+
+NSString *tf_shortcut_key_display_name(TFShortcutKeyFamily family, TFShortcutSide side) {
+    if (family == TFShortcutKeyFamilyOff) return @"Off";
+    if (family == TFShortcutKeyFamilyFn) return @"Fn (Globe)";
+    return [NSString stringWithFormat:@"%@ %@",
+            tf_shortcut_side_display_name(side),
+            tf_shortcut_family_display_name(family)];
+}
+
+NSString *tf_shortcut_mode_display_name(TFShortcutMode mode) {
+    switch (mode) {
+        case TFShortcutModeHold: return @"Hold";
+        case TFShortcutModeDoubleTap: return @"Double-tap";
+        case TFShortcutModeHoldOrDoubleTap: return @"Hold or double-tap";
+    }
+    return @"Hold or double-tap";
+}
+
+NSString *tf_shortcut_mode_phrase(TFShortcutKeyFamily family, TFShortcutSide side, TFShortcutMode mode) {
+    if (family == TFShortcutKeyFamilyOff) return @"";
+    NSString *name = tf_shortcut_key_display_name(family, side);
+    switch (mode) {
+        case TFShortcutModeHold: return [NSString stringWithFormat:@"Hold %@", name];
+        case TFShortcutModeDoubleTap: return [NSString stringWithFormat:@"Double-tap %@", name];
+        case TFShortcutModeHoldOrDoubleTap: return [NSString stringWithFormat:@"Hold or double-tap %@", name];
+    }
+    return [NSString stringWithFormat:@"Hold or double-tap %@", name];
+}
+
+NSArray<NSString *> *tf_shortcut_keycap_titles(TFShortcutKeyFamily family, TFShortcutSide side) {
+    switch (family) {
+        case TFShortcutKeyFamilyOff: return @[@"Off"];
+        case TFShortcutKeyFamilyFn: return @[@"fn"];
+        case TFShortcutKeyFamilyOption: return @[@"⌥", tf_shortcut_side_display_name(side)];
+        case TFShortcutKeyFamilyCommand: return @[@"⌘", tf_shortcut_side_display_name(side)];
+        case TFShortcutKeyFamilyControl: return @[@"⌃", tf_shortcut_side_display_name(side)];
+        case TFShortcutKeyFamilyShift: return @[@"⇧", tf_shortcut_side_display_name(side)];
+    }
+    return @[];
 }
 
 TinyFlowToggleShortcut tf_toggle_shortcut_none(void) {

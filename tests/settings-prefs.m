@@ -255,6 +255,77 @@ static void test_shortcut_migration_and_coherence(void) {
           "Legacy Off must update new family to Off.");
 }
 
+static void test_shortcut_enum_conversions_and_live_notifications(void) {
+    reset_env();
+    TestDefaults *d = [TestDefaults standardUserDefaults];
+    const TFShortcutKeyFamily families[] = {
+        TFShortcutKeyFamilyOption, TFShortcutKeyFamilyFn, TFShortcutKeyFamilyCommand,
+        TFShortcutKeyFamilyControl, TFShortcutKeyFamilyShift, TFShortcutKeyFamilyOff,
+    };
+    for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
+        NSString *value = tf_shortcut_key_family_pref_value(families[i]);
+        check(tf_shortcut_key_family_from_pref_value(value) == families[i],
+              "Shortcut family pref value must round-trip.");
+    }
+    const TFShortcutSide sides[] = { TFShortcutSideLeft, TFShortcutSideRight, TFShortcutSideEither };
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); i++) {
+        NSString *value = tf_shortcut_side_pref_value(sides[i]);
+        check(tf_shortcut_side_from_pref_value(value) == sides[i],
+              "Shortcut side pref value must round-trip.");
+    }
+    const TFShortcutMode modes[] = {
+        TFShortcutModeHold, TFShortcutModeDoubleTap, TFShortcutModeHoldOrDoubleTap,
+    };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        NSString *value = tf_shortcut_mode_pref_value(modes[i]);
+        check(tf_shortcut_mode_from_pref_value(value) == modes[i],
+              "Shortcut mode pref value must round-trip.");
+    }
+    check(tf_shortcut_side_from_pref_value(@"garbage") == TFShortcutSideRight &&
+          tf_shortcut_mode_from_pref_value(@"garbage") == TFShortcutModeHoldOrDoubleTap &&
+          tf_shortcut_key_family_from_pref_value(@"garbage") == TFShortcutKeyFamilyOption,
+          "Unknown shortcut pref values must fall back to defaults.");
+
+    tf_set_pref_shortcut_key_family(TFShortcutKeyFamilyCommand);
+    tf_set_pref_shortcut_side(TFShortcutSideEither);
+    tf_set_pref_shortcut_mode(TFShortcutModeDoubleTap);
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyCommand &&
+          tf_setting_shortcut_side() == TFShortcutSideEither &&
+          tf_setting_shortcut_mode() == TFShortcutModeDoubleTap,
+          "New shortcut family/side/mode setters must persist and read back.");
+    check([[d stringForKey:@"com.tinyflow.shortcut.keyFamily"] isEqualToString:@"command"] &&
+          [[d stringForKey:@"com.tinyflow.shortcut.side"] isEqualToString:@"either"] &&
+          [[d stringForKey:@"com.tinyflow.shortcut.mode"] isEqualToString:@"doubleTap"],
+          "New shortcut pref keys must store canonical values.");
+    check(gInputPrefsChangedCalls == 3 && gPrefsDidChangeCalls == 3,
+          "Each shortcut setter must notify input preferences and settings UI live.");
+    check(tf_setting_double_tap_enabled() == YES &&
+          tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_COMMAND,
+          "Legacy accessors must remain coherent with new shortcut prefs.");
+
+    tf_set_pref_shortcut_mode(TFShortcutModeHold);
+    check([d boolForKey:@"com.tinyflow.doubleTapEnabled"] == NO &&
+          gInputPrefsChangedCalls == 4 && gPrefsDidChangeCalls == 4,
+          "Hold mode must clear legacy double-tap and notify live.");
+    tf_set_pref_shortcut_mode(TFShortcutModeHoldOrDoubleTap);
+    check([d boolForKey:@"com.tinyflow.doubleTapEnabled"] == YES,
+          "Hold or double-tap mode must set legacy double-tap ON.");
+
+    /* Legacy rightControl/rightShift values also migrate. */
+    reset_env();
+    d = [TestDefaults standardUserDefaults];
+    [d setObject:@"rightControl" forKey:@"com.tinyflow.dictationKey"];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyControl &&
+          tf_setting_shortcut_side() == TFShortcutSideRight &&
+          tf_setting_shortcut_mode() == TFShortcutModeHoldOrDoubleTap,
+          "Legacy rightControl must migrate to Control + Right + default mode.");
+    [d setObject:@"rightShift" forKey:@"com.tinyflow.dictationKey"];
+    check(tf_setting_shortcut_key_family() == TFShortcutKeyFamilyShift &&
+          tf_setting_shortcut_side() == TFShortcutSideRight &&
+          tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_SHIFT,
+          "Legacy rightShift must migrate to Shift + Right.");
+}
+
 static void test_audio_history_cleanup_application_prefs(void) {
     reset_env();
     TestDefaults *d = [TestDefaults standardUserDefaults];
@@ -353,6 +424,7 @@ int main(void) {
     @autoreleasepool {
         test_defaults();
         test_shortcut_migration_and_coherence();
+        test_shortcut_enum_conversions_and_live_notifications();
         test_audio_history_cleanup_application_prefs();
         puts("Settings preference defaults, migration, cleanup, and dock policy tests passed.");
     }
