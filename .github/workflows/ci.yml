@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-0.0.26-${{ hashFiles('scripts/ci-install-blood.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-blood-0.0.26-
+
+      - name: Cache TinyASR build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .build/tinyasr
+          key: ${{ runner.os }}-${{ runner.arch }}-tinyasr-${{ hashFiles('scripts/fetch-tinyasr.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-tinyasr-
+
+      - name: Install Blood 0.0.26
+        run: |
+          ./scripts/ci-install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Read app version
+        id: meta
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' resources/Info.plist)"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' resources/Info.plist)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "TinyFlow $version ($build)"
+
+      - name: Run Blood unit tests
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: blood test
+
+      - name: Build app and release artifacts
+        run: ./scripts/build.sh
+
+      - name: Run permission-free smoke tests
+        run: ./scripts/smoke.sh
+
+      - name: Verify release artifacts and version consistency
+        run: ./scripts/release-check.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyflow-macos-arm64
+          if-no-files-found: error
+          path: |
+            dist/TinyFlow-${{ steps.meta.outputs.version }}-macos-arm64.zip
+            dist/TinyFlow-${{ steps.meta.outputs.version }}-macos-arm64.dmg
+            dist/SHA256SUMS-${{ steps.meta.outputs.version }}.txt

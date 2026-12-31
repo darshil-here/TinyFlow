@@ -202,6 +202,12 @@ dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.
 
 `./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 11 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `shortcuts.m`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, `models.m`, and `asr-preload.m`). Physical modifier holds, live Carbon shortcut conflicts, and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
 
+### CI & releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on pushes, pull requests, and manual `workflow_dispatch` on `macos-15` (`arm64`) with read-only permissions. It installs/verifies Blood 0.0.26 via `scripts/ci-install-blood.sh`, restores cached `~/.blood` and `.build/tinyasr` dependencies (keyed on the Blood version and `scripts/fetch-tinyasr.sh`), runs `BLOOD_NO_VERDICT_CACHE=1 blood test`, `./scripts/build.sh`, `./scripts/smoke.sh`, and `scripts/release-check.sh`, then uploads the ZIP, DMG, and versioned checksum file as workflow artifacts.
+- **Release** (`.github/workflows/release.yml`) runs the same build, test, smoke, and release checks on `macos-15` (`arm64`). Pushing a `v*` tag publishes a GitHub Release with the ZIP, DMG, `SHA256SUMS-<version>.txt`, and a stable `SHA256SUMS.txt` copy using `gh`; the tag must be `vX.Y.Z` and match `CFBundleShortVersionString` in `resources/Info.plist` and the built `--version` output. Running the workflow manually (`workflow_dispatch`) is a dry run that builds and verifies artifacts without publishing.
+- **Releasing**: after approval, update `resources/Info.plist` and `RELEASE_NOTES.md`, commit, then push a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`). `scripts/ci-install-blood.sh` and `scripts/release-check.sh` can also be run locally.
+
 ## Architecture
 
 - **Blood** ([`tinyflow.blood`](tinyflow.blood)): deterministic dictation state machine and FFI action ordering.

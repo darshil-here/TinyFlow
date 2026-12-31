@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-0.0.26-${{ hashFiles('scripts/ci-install-blood.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-blood-0.0.26-
+
+      - name: Cache TinyASR build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .build/tinyasr
+          key: ${{ runner.os }}-${{ runner.arch }}-tinyasr-${{ hashFiles('scripts/fetch-tinyasr.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-tinyasr-
+
+      - name: Install Blood 0.0.26
+        run: |
+          ./scripts/ci-install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Read app version
+        id: meta
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' resources/Info.plist)"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' resources/Info.plist)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "TinyFlow $version ($build)"
+
+      - name: Validate tag version
+        id: tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag '$tag' must match vX.Y.Z (for example v0.2.0)."
+            exit 1
+          fi
+          expected="${tag#v}"
+          plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' resources/Info.plist)"
+          if [[ "$expected" != "$plist_version" ]]; then
+            echo "::error::Tag version $expected does not match CFBundleShortVersionString $plist_version in resources/Info.plist."
+            exit 1
+          fi
+          echo "expected_version=$expected" >> "$GITHUB_OUTPUT"
+          echo "Tag $tag matches resources/Info.plist version $plist_version."
+
+      - name: Run Blood unit tests
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: blood test
+
+      - name: Build app and release artifacts
+        run: ./scripts/build.sh
+
+      - name: Run permission-free smoke tests
+        run: ./scripts/smoke.sh
+
+      - name: Verify release artifacts and version consistency
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          EXPECTED_VERSION: ${{ steps.tag.outputs.expected_version }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" && "$REF" == refs/tags/* ]]; then
+            ./scripts/release-check.sh "$EXPECTED_VERSION"
+          else
+            ./scripts/release-check.sh
+          fi
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyflow-release
+          if-no-files-found: error
+          path: |
+            dist/TinyFlow-${{ steps.meta.outputs.version }}-macos-arm64.zip
+            dist/TinyFlow-${{ steps.meta.outputs.version }}-macos-arm64.dmg
+            dist/SHA256SUMS-${{ steps.meta.outputs.version }}.txt
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: tinyflow-release
+          path: dist
+
+      - name: Verify downloaded artifacts
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          cd dist
+          for name in \
+            "TinyFlow-${version}-macos-arm64.zip" \
+            "TinyFlow-${version}-macos-arm64.dmg" \
+            "SHA256SUMS-${version}.txt"
+          do
+            if [[ ! -s "$name" ]]; then
+              echo "::error::Missing or empty downloaded artifact: $name"
+              exit 1
+            fi
+          done
+          shasum -a 256 -c "SHA256SUMS-${version}.txt"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          cp "dist/SHA256SUMS-${version}.txt" "dist/SHA256SUMS.txt"
+          notes_args=(--generate-notes)
+          if [[ -s RELEASE_NOTES.md ]]; then
+            notes_args=(--notes-file RELEASE_NOTES.md)
+          fi
+          gh release create "$tag" \
+            --title "TinyFlow ${tag}" \
+            --verify-tag \
+            "${notes_args[@]}" \
+            "dist/TinyFlow-${version}-macos-arm64.zip" \
+            "dist/TinyFlow-${version}-macos-arm64.dmg" \
+            "dist/SHA256SUMS-${version}.txt" \
+            "dist/SHA256SUMS.txt"
