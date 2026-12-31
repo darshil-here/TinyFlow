@@ -43,8 +43,13 @@ enum {
     TFAudioErrorDisconnected      = 7,
     TFAudioErrorRouteChanged      = 8,
     TFAudioErrorConversionFailed  = 9,
+    TFAudioErrorNoFrames          = 10,
 };
 
+#ifndef TF_AUDIO_NO_FRAMES_TIMEOUT_SECONDS
+#define TF_AUDIO_NO_FRAMES_TIMEOUT_SECONDS 2.0
+#endif
+static const NSTimeInterval kTFAudioNoFramesTimeoutSeconds = TF_AUDIO_NO_FRAMES_TIMEOUT_SECONDS;
 static const double kTFAudioSampleRate = 16000.0;
 static const float kTFAudioLevelFloorDb = -52.0f;
 static const float kTFAudioLevelSpanDb = 38.0f;
@@ -68,6 +73,26 @@ static BOOL tf_audio_set_error(NSError * _Nullable * _Nullable outError, NSInteg
         *outError = tf_audio_error(code, description);
     }
     return NO;
+}
+
+static NSString *tf_audio_no_frames_message(void) {
+    return @"No audio frames arrived from the microphone. The microphone may be disconnected, the Mac lid may be closed, or no input device is available. Check the connection, reopen the lid, choose another input in Settings, and try again.";
+}
+
+static NSString *tf_audio_disconnected_message(void) {
+    return @"Microphone was disconnected during recording. Check the connection, choose another input in Settings, and try again.";
+}
+
+static NSString *tf_audio_route_changed_message(void) {
+    return @"The microphone route or format changed during recording. Check the input device or choose another input in Settings, and try again.";
+}
+
+static NSString *tf_audio_engine_start_message(void) {
+    return @"Could not start microphone capture. The microphone may be disconnected, the Mac lid may be closed, or the input device may be unavailable. Check the connection, reopen the lid, choose another input in Settings, and try again.";
+}
+
+static NSString *tf_audio_resume_message(void) {
+    return @"Could not resume microphone capture. The microphone may be disconnected, the Mac lid may be closed, or the input device may be unavailable. Check the connection, reopen the lid, choose another input in Settings, and try again.";
 }
 
 #pragma mark - CoreAudio Read-Only Enumeration & Resolution
@@ -239,24 +264,24 @@ static AudioDeviceID tf_audio_resolve_device(NSString *deviceUID,
         tf_audio_set_error(outError,
                            TFAudioErrorDeviceUnavailable,
                            followDefault
-                               ? @"No default microphone is available."
-                               : @"The selected microphone is unavailable.");
+                               ? @"No input microphone is available. Check that a microphone is connected, reopen the lid if the Mac was closed, choose another input in Settings, and try again."
+                               : @"The selected microphone is unavailable. Check that it is connected, choose another input in Settings, and try again.");
         return kAudioObjectUnknown;
     }
     if (!tf_audio_device_is_alive(deviceID)) {
         tf_audio_set_error(outError,
                            TFAudioErrorDeviceUnavailable,
                            followDefault
-                               ? @"The default microphone is disconnected."
-                               : @"The selected microphone is disconnected.");
+                               ? @"The default microphone is disconnected. Check the connection, choose another input in Settings, and try again."
+                               : @"The selected microphone is disconnected. Check the connection, choose another input in Settings, and try again.");
         return kAudioObjectUnknown;
     }
     if (tf_audio_device_input_channel_count(deviceID) == 0) {
         tf_audio_set_error(outError,
                            TFAudioErrorDeviceUnavailable,
                            followDefault
-                               ? @"The default audio device has no input channels."
-                               : @"The selected audio device has no input channels.");
+                               ? @"The default audio device has no microphone input. Choose another input in Settings, and try again."
+                               : @"The selected audio device has no microphone input. Choose another input in Settings, and try again.");
         return kAudioObjectUnknown;
     }
     return deviceID;
@@ -432,6 +457,8 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     BOOL _observingAlive;
     BOOL _observingDefault;
     NSUInteger _configurationRestarts;
+    NSUInteger _capturedFrames;
+    NSUInteger _watchdogToken;
     float _currentLevel;
 }
 
@@ -451,6 +478,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 - (void)handleEngineConfigurationChange;
 - (void)handleTapBuffer:(AVAudioPCMBuffer *)buffer;
 - (void)flushConverterLocked;
+- (void)startNoFramesWatchdog;
 - (void)teardownHardware;
 - (void)finishAsyncWithError:(NSError * _Nullable)error;
 - (NSData *)stopAndTakeData;
@@ -511,13 +539,14 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 
     if (!tf_audio_device_is_alive(_boundDeviceID)) {
         if ([self isCapturingLocked]) {
-            [self finishAsyncWithError:tf_audio_error(TFAudioErrorDisconnected, @"Microphone was disconnected.")];
+            [self finishAsyncWithError:tf_audio_error(TFAudioErrorDisconnected, tf_audio_disconnected_message())];
         }
         return;
     }
     if (_followsDefault && tf_audio_default_input_device() != _boundDeviceID) {
         if ([self isCapturingLocked]) {
-            [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged, @"Default microphone changed during recording.")];
+            [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged,
+                                                      @"The default microphone changed during recording. Try again, or choose a fixed input in Settings.")];
         }
         return;
     }
@@ -537,7 +566,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         if ([self isCapturingLocked]) {
             NSString *detail = exception.reason.length > 0
                 ? exception.reason
-                : @"Microphone route or format changed during recording.";
+                : tf_audio_route_changed_message();
             [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged, detail)];
         }
         return;
@@ -547,7 +576,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         hardwareFormat.sampleRate != _inputFormat.sampleRate ||
         hardwareFormat.channelCount != _inputFormat.channelCount) {
         if ([self isCapturingLocked]) {
-            [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged, @"Microphone route or format changed during recording.")];
+            [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged, tf_audio_route_changed_message())];
         }
         return;
     }
@@ -567,16 +596,16 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         } @catch (NSException *exception) {
             NSString *detail = exception.reason.length > 0
                 ? exception.reason
-                : @"Could not resume microphone recording.";
+                : tf_audio_resume_message();
             restartError = tf_audio_error(TFAudioErrorEngineStartFailed, detail);
         }
         if ([self isCapturingLocked]) {
-            [self finishAsyncWithError:restartError ?: tf_audio_error(TFAudioErrorEngineStartFailed, @"Could not resume microphone recording.")];
+            [self finishAsyncWithError:restartError ?: tf_audio_error(TFAudioErrorEngineStartFailed, tf_audio_resume_message())];
         }
         return;
     }
     if ([self isCapturingLocked]) {
-        [self finishAsyncWithError:tf_audio_error(TFAudioErrorEngineStartFailed, @"Could not resume microphone recording.")];
+        [self finishAsyncWithError:tf_audio_error(TFAudioErrorEngineStartFailed, tf_audio_resume_message())];
     }
 }
 
@@ -597,8 +626,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     if (!tf_audio_formats_compatible(buffer.format, _inputFormat)) {
         _ending = YES;
         shouldEnd = YES;
-        asyncError = tf_audio_error(TFAudioErrorRouteChanged,
-                                    @"Microphone format changed during recording.");
+        asyncError = tf_audio_error(TFAudioErrorRouteChanged, tf_audio_route_changed_message());
         os_unfair_lock_unlock(&_lock);
         [self scheduleEndWithError:asyncError];
         return;
@@ -655,7 +683,8 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
             const float *mono = converted.floatChannelData[0];
             size_t frameCount = (size_t)converted.frameLength;
             _currentLevel = tf_audio_compute_level(mono, frameCount);
-            tf_audio_append_f32_bounded(_pcmData, mono, frameCount, &limitReached);
+            size_t appended = tf_audio_append_f32_bounded(_pcmData, mono, frameCount, &limitReached);
+            _capturedFrames += (NSUInteger)appended;
             if (limitReached) {
                 _currentLevel = 0.0f;
                 _ending = YES;
@@ -709,15 +738,42 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
                 return nil;
             }];
         if (tail.frameLength > 0 && tail.floatChannelData != NULL) {
-            tf_audio_append_f32_bounded(_pcmData,
-                                        tail.floatChannelData[0],
-                                        (size_t)tail.frameLength,
-                                        &limitReached);
+            size_t appended = tf_audio_append_f32_bounded(_pcmData,
+                                                          tail.floatChannelData[0],
+                                                          (size_t)tail.frameLength,
+                                                          &limitReached);
+            _capturedFrames += (NSUInteger)appended;
         }
         if (status != AVAudioConverterOutputStatus_HaveData || tail.frameLength == 0 || convError != nil) {
             break;
         }
     }
+}
+
+- (void)startNoFramesWatchdog {
+    os_unfair_lock_lock(&_lock);
+    NSUInteger token = ++_watchdogToken;
+    os_unfair_lock_unlock(&_lock);
+
+    __weak _TFAudioSession *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kTFAudioNoFramesTimeoutSeconds * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        _TFAudioSession *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        os_unfair_lock_lock(&strongSelf->_lock);
+        BOOL shouldFail = (token == strongSelf->_watchdogToken &&
+                           strongSelf->_active &&
+                           !strongSelf->_ending &&
+                           strongSelf->_capturedFrames == 0);
+        os_unfair_lock_unlock(&strongSelf->_lock);
+        if (!shouldFail) {
+            return;
+        }
+        [strongSelf finishAsyncWithError:tf_audio_error(TFAudioErrorNoFrames, tf_audio_no_frames_message())];
+    });
 }
 
 - (void)teardownHardware {
@@ -774,6 +830,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     }
     _active = NO;
     _ending = YES;
+    _watchdogToken++;
     _currentLevel = 0.0f;
     ended = _endedBlock;
     _endedBlock = nil;
@@ -798,6 +855,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     BOOL wasActive = _active;
     _active = NO;
     _ending = YES;
+    _watchdogToken++;
     _currentLevel = 0.0f;
     _endedBlock = nil;
     os_unfair_lock_unlock(&_lock);
@@ -821,6 +879,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     os_unfair_lock_lock(&_lock);
     _active = NO;
     _ending = YES;
+    _watchdogToken++;
     _currentLevel = 0.0f;
     _endedBlock = nil;
     os_unfair_lock_unlock(&_lock);
@@ -980,7 +1039,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         }
         if (!tf_audio_device_is_alive(strongSession->_boundDeviceID)) {
             [strongSession finishAsyncWithError:
-                tf_audio_error(TFAudioErrorDisconnected, @"Microphone was disconnected.")];
+                tf_audio_error(TFAudioErrorDisconnected, tf_audio_disconnected_message())];
         }
     };
     if (AudioObjectAddPropertyListenerBlock(deviceID,
@@ -1009,7 +1068,8 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
             AudioDeviceID currentDefault = tf_audio_default_input_device();
             if (currentDefault != initialDefault) {
                 [strongSession finishAsyncWithError:
-                    tf_audio_error(TFAudioErrorRouteChanged, @"Default microphone changed during recording.")];
+                    tf_audio_error(TFAudioErrorRouteChanged,
+                                   @"The default microphone changed during recording. Try again, or choose a fixed input in Settings.")];
             }
         };
         if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject,
@@ -1049,19 +1109,20 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         startError = tf_audio_error(TFAudioErrorEngineStartFailed,
                                     exception.reason.length > 0
                                         ? exception.reason
-                                        : @"Audio engine failed to start.");
+                                        : tf_audio_engine_start_message());
         started = NO;
     }
     if (!started) {
         [session cancelAndDiscard];
         if (error != NULL) {
             *error = startError ?: tf_audio_error(TFAudioErrorEngineStartFailed,
-                                                  @"Could not start microphone capture.");
+                                                  tf_audio_engine_start_message());
         }
         return NO;
     }
 
     self.session = session;
+    [session startNoFramesWatchdog];
     return YES;
 }
 

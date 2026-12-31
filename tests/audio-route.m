@@ -10,6 +10,7 @@ static const AudioDeviceID testDevice = 42;
 static AudioDeviceID testDefaultDevice = 42;
 static AudioDeviceID testUnitDevice = 42;
 static UInt32 testDeviceAlive = 1;
+static BOOL testFailAllStarts = NO;
 
 @interface TestInput : NSObject
 @property (nonatomic, strong) AVAudioFormat *format;
@@ -58,7 +59,7 @@ static __weak TestEngine *latestEngine;
 - (void)reset {}
 - (BOOL)startAndReturnError:(NSError **)error {
     self.starts++;
-    if (self.failStart) {
+    if (self.failStart || testFailAllStarts) {
         if (error != NULL) *error = nil;
         return NO;
     }
@@ -90,6 +91,7 @@ static void reset_hardware(void) {
     testDefaultDevice = testDevice;
     testUnitDevice = testDevice;
     testDeviceAlive = 1;
+    testFailAllStarts = NO;
 }
 
 // Exercise the real capture and notification handlers without accessing a microphone.
@@ -102,6 +104,7 @@ static void reset_hardware(void) {
 #define AudioObjectRemovePropertyListenerBlock(...) noErr
 #define AudioUnitSetProperty(...) noErr
 #define AudioUnitGetProperty(unit, property, scope, element, out, size) (*(AudioDeviceID *)(out) = testUnitDevice, noErr)
+#define TF_AUDIO_NO_FRAMES_TIMEOUT_SECONDS 0.4
 #import "../native/audio.m"
 
 static void check(BOOL passed, NSString *detail) {
@@ -117,13 +120,25 @@ static void configuration_changed(TestEngine *engine) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 }
 
-static void deliver_audio(TestInput *input) {
+static void deliver_samples(TestInput *input, float value) {
     AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:input.format frameCapacity:4800];
     buffer.frameLength = 4800;
     for (AVAudioFrameCount i = 0; i < buffer.frameLength; i++) {
-        buffer.floatChannelData[0][i] = 0.1f;
+        buffer.floatChannelData[0][i] = value;
     }
     input.tap(buffer, [AVAudioTime timeWithSampleTime:0 atRate:input.format.sampleRate]);
+}
+
+static void deliver_audio(TestInput *input) {
+    deliver_samples(input, 0.1f);
+}
+
+static void deliver_silence(TestInput *input) {
+    deliver_samples(input, 0.0f);
+}
+
+static void pump_run_loop(NSTimeInterval seconds) {
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
 
 int main(void) {
@@ -171,7 +186,9 @@ int main(void) {
         engine.running = NO;
         engine.inputNode.format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:1];
         configuration_changed(engine);
-        check(completions == 1 && callbackError.code == TFAudioErrorRouteChanged && !engine.isRunning,
+        check(completions == 1 && callbackError.code == TFAudioErrorRouteChanged && !engine.isRunning &&
+              [callbackError.localizedDescription containsString:@"route or format changed"] &&
+              [callbackError.localizedDescription containsString:@"Settings"],
               @"An incompatible hardware format must end capture with a route error once.");
 
         // 4. AUHAL bound to a different device ends capture with TFAudioErrorRouteChanged.
@@ -199,7 +216,9 @@ int main(void) {
         engine = latestEngine;
         testDeviceAlive = 0;
         configuration_changed(engine);
-        check(completions == 1 && callbackError.code == TFAudioErrorDisconnected && !engine.isRunning,
+        check(completions == 1 && callbackError.code == TFAudioErrorDisconnected && !engine.isRunning &&
+              [callbackError.localizedDescription containsString:@"disconnected"] &&
+              [callbackError.localizedDescription containsString:@"Settings"],
               @"A disconnected microphone must end capture with a disconnect error.");
 
         // 6. Default input change while following default ends capture with TFAudioErrorRouteChanged.
@@ -213,7 +232,9 @@ int main(void) {
         engine = latestEngine;
         testDefaultDevice = testDevice + 2;
         configuration_changed(engine);
-        check(completions == 1 && callbackError.code == TFAudioErrorRouteChanged && !engine.isRunning,
+        check(completions == 1 && callbackError.code == TFAudioErrorRouteChanged && !engine.isRunning &&
+              [callbackError.localizedDescription containsString:@"default microphone changed"] &&
+              [callbackError.localizedDescription containsString:@"Settings"],
               @"Changing default input while following default must end capture with a route error.");
 
         // 7. Exhausting restart limit ends capture with TFAudioErrorEngineStartFailed.
@@ -232,7 +253,10 @@ int main(void) {
         }
         engine.running = NO;
         configuration_changed(engine);
-        check(completions == 1 && callbackError.code == TFAudioErrorEngineStartFailed && !engine.isRunning,
+        check(completions == 1 && callbackError.code == TFAudioErrorEngineStartFailed && !engine.isRunning &&
+              [callbackError.localizedDescription containsString:@"Could not resume microphone capture"] &&
+              [callbackError.localizedDescription containsString:@"lid"] &&
+              [callbackError.localizedDescription containsString:@"Settings"],
               @"Exceeding restart budget must fail with TFAudioErrorEngineStartFailed.");
 
         // 8. startAndReturnError returning NO with nil error still ends with TFAudioErrorEngineStartFailed.
@@ -281,7 +305,113 @@ int main(void) {
               @"Configuration change must not restart or clobber a session that is already ending.");
         [capture cancel];
 
-        puts("Audio configuration notification tests passed.");
+        // 11. Missing/unavailable input device and initial engine start failures have actionable messages.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        testDefaultDevice = kAudioObjectUnknown;
+        NSError *noDeviceError = nil;
+        check(![capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&noDeviceError] &&
+              noDeviceError.code == TFAudioErrorDeviceUnavailable &&
+              [noDeviceError.localizedDescription containsString:@"No input microphone"] &&
+              [noDeviceError.localizedDescription containsString:@"Settings"],
+              @"Missing default input must explain no input device and how to recover.");
+
+        reset_hardware();
+        NSError *selectedError = nil;
+        check(![capture startWithDeviceUID:@"missing-device-uid" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&selectedError] &&
+              selectedError.code == TFAudioErrorDeviceUnavailable &&
+              [selectedError.localizedDescription containsString:@"selected microphone is unavailable"] &&
+              [selectedError.localizedDescription containsString:@"Settings"],
+              @"Unavailable selected input must explain how to recover.");
+
+        reset_hardware();
+        testFailAllStarts = YES;
+        NSError *startFailureError = nil;
+        check(![capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startFailureError] &&
+              startFailureError.code == TFAudioErrorEngineStartFailed &&
+              [startFailureError.localizedDescription containsString:@"Could not start microphone capture"] &&
+              [startFailureError.localizedDescription containsString:@"lid"] &&
+              [startFailureError.localizedDescription containsString:@"Settings"],
+              @"Initial engine start failure must explain likely causes and recovery.");
+        testFailAllStarts = NO;
+
+        // 12. Running engine with zero frames ends asynchronously with TFAudioErrorNoFrames.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        check([capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startError], startError.localizedDescription ?: @"Could not start no-frames fixture.");
+        engine = latestEngine;
+        pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+        check(completions == 1 && callbackError.code == TFAudioErrorNoFrames && !engine.isRunning &&
+              engine.inputNode.tap == nil &&
+              [callbackError.localizedDescription containsString:@"No audio frames"] &&
+              [callbackError.localizedDescription containsString:@"lid"] &&
+              [callbackError.localizedDescription containsString:@"Settings"],
+              @"Zero-frame capture must end once with a clear microphone error.");
+
+        // 13. Silent but working capture still counts frames and must not trigger the watchdog.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        check([capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startError], startError.localizedDescription ?: @"Could not start silent fixture.");
+        engine = latestEngine;
+        deliver_silence(engine.inputNode);
+        pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+        check(completions == 0 && engine.isRunning,
+              @"Silent frames must keep capture alive past the no-frames timeout.");
+        NSData *silentPCM = [capture stop];
+        check(silentPCM.length >= 1000 * sizeof(float),
+              @"Silent frames must still be captured as audio samples.");
+        pump_run_loop(0.05);
+        check(completions == 0, @"Stopped capture must not emit a late watchdog error.");
+
+        // 14. Stop with zero frames returns empty data and cancels the watchdog.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        check([capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startError], startError.localizedDescription ?: @"Could not start stop-empty fixture.");
+        engine = latestEngine;
+        NSData *emptyPCM = [capture stop];
+        check(emptyPCM.length == 0 && !engine.isRunning,
+              @"Stopping before frames arrive must return empty PCM and stop the engine.");
+        pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+        check(completions == 0,
+              @"Watchdog must not fire after a normal stop with zero frames.");
+
+        // 15. Cancel with zero frames discards the watchdog and releases the tap.
+        reset_hardware();
+        callbackError = nil;
+        completions = 0;
+        check([capture startWithDeviceUID:@"" ended:^(NSError *error) {
+            callbackError = error;
+            completions++;
+        } error:&startError], startError.localizedDescription ?: @"Could not start cancel-empty fixture.");
+        engine = latestEngine;
+        [capture cancel];
+        pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+        check(completions == 0 && !engine.isRunning && engine.inputNode.tap == nil,
+              @"Cancelling with zero frames must release the tap and never fire the watchdog.");
+
+        puts("Audio configuration notification and zero-frame tests passed.");
     }
     return EXIT_SUCCESS;
 }

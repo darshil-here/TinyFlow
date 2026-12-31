@@ -57,6 +57,10 @@ static NSUInteger gStartCaptureCalls = 0;
 static NSUInteger gFinishCaptureCalls = 0;
 static NSUInteger gCancelCaptureCalls = 0;
 static NSUInteger gDeliverCalls = 0;
+static NSUInteger gTestStopSampleCount = 1600;
+static NSUInteger gTestStopCalls = 0;
+static NSUInteger gTestCancelCalls = 0;
+static TFAudioEnded gTestEndedHandler = nil;
 
 static uint32_t test_dispatch_impl(uint32_t state, uint32_t event) {
     switch (event) {
@@ -80,7 +84,7 @@ static uint32_t test_dispatch_impl(uint32_t state, uint32_t event) {
             }
             return state;
         case TF_CAPTURE_FAILED:
-            if (state == TF_STARTING || state == TF_RECORDING) {
+            if (state == TF_STARTING || state == TF_RECORDING || state == TF_TRANSCRIBING) {
                 tf_show_status(TF_MICROPHONE_ERROR);
                 return TF_MICROPHONE_ERROR;
             }
@@ -271,17 +275,34 @@ void tf_fn_tap_shutdown(void) { gTestFnTapActive = NO; }
 
 @implementation TFAudioCapture
 - (BOOL)startWithDeviceUID:(NSString *)u ended:(TFAudioEnded)e error:(NSError **)err {
-    (void)u; (void)e;
+    (void)u;
     if (!gTestStartShouldSucceed) {
+        gTestEndedHandler = nil;
         if (err != NULL) {
             *err = [NSError errorWithDomain:@"test" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"Test mic failure" }];
         }
         return NO;
     }
+    gTestEndedHandler = [e copy];
     return YES;
 }
-- (NSData *)stop { return [NSData data]; }
-- (void)cancel {}
+- (NSData *)stop {
+    gTestStopCalls++;
+    gTestEndedHandler = nil;
+    if (gTestStopSampleCount == 0) {
+        return [NSData data];
+    }
+    NSMutableData *data = [NSMutableData dataWithLength:gTestStopSampleCount * sizeof(float)];
+    float *samples = (float *)data.mutableBytes;
+    for (NSUInteger i = 0; i < gTestStopSampleCount; i++) {
+        samples[i] = 0.1f;
+    }
+    return data;
+}
+- (void)cancel {
+    gTestCancelCalls++;
+    gTestEndedHandler = nil;
+}
 - (float)currentLevel { return gTestCaptureLevel; }
 @end
 
@@ -424,6 +445,10 @@ static void reset_state(void) {
     gFinishCaptureCalls = 0;
     gCancelCaptureCalls = 0;
     gDeliverCalls = 0;
+    gTestStopSampleCount = 1600;
+    gTestStopCalls = 0;
+    gTestCancelCalls = 0;
+    gTestEndedHandler = nil;
     gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     gToggleItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
     gCopyLastItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
@@ -720,6 +745,73 @@ static void test_preload_after_capture_start(void) {
     check(gTestPreloadCalls == 0, "Cancelled permission prompt must not request preload.");
 }
 
+static void test_empty_pcm_failure_recovery_and_async_cancel(void) {
+    /* Empty PCM on stop is a microphone failure, not "No speech". */
+    reset_state();
+    gTestStopSampleCount = 0;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Hold must reach Recording before empty-PCM stop test.");
+    check(gTestCancelHotKeyActive, "Recording must hold the temporary Escape hotkey.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(1.0, ^BOOL { return gState == TF_MICROPHONE_ERROR; }),
+          "Stopping with empty PCM must move to TF_MICROPHONE_ERROR.");
+    check(gState != TF_EMPTY && ![gLastErrorDetail containsString:@"No speech"],
+          "Empty PCM must not be classified as No Speech.");
+    check([gLastErrorDetail containsString:@"No audio frames"] &&
+          [gLastErrorDetail containsString:@"microphone"] &&
+          [gLastErrorDetail containsString:@"lid"] &&
+          [gLastErrorDetail containsString:@"Settings"],
+          "Empty PCM failure must show a clear microphone recovery message.");
+    check(gLastOverlayMode == TF_OVERLAY_STANDARD && gLastOverlayStatus == TF_MICROPHONE_ERROR,
+          "Empty PCM failure must hide the Fn bubble and show the standard error status.");
+    check(!gTestCancelHotKeyActive, "Empty PCM failure must unregister the Escape cancel hotkey.");
+    check(gTestStopCalls == 1 && gActiveCapture == nil && !gHoldOwnedCapture,
+          "Empty PCM failure must release the active capture and hold ownership.");
+
+    /* Next dictation attempt works normally after the failure. */
+    gTestStopSampleCount = 1600;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Recovery after empty-PCM failure must start a new recording.");
+    check(gActiveCapture != nil && gLastOverlayMode == TF_OVERLAY_FN_BUBBLE,
+          "Recovery recording must have an active capture and Fn bubble.");
+    tf_perform_escape_cancel();
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY && !gTestCancelHotKeyActive; }),
+          "Cancel after recovery must return to Ready and release the Escape hotkey.");
+
+    /* Async capture failure during Recording cancels capture, unregisters Esc, and recovers. */
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Hold must reach Recording before async capture failure test.");
+    check(gTestEndedHandler != nil && gTestCancelHotKeyActive,
+          "Recording mock must expose an ended handler and active Escape hotkey.");
+    NSString *asyncMessage = @"Microphone was disconnected during recording. Check the connection, choose another input in Settings, and try again.";
+    NSError *asyncError = [NSError errorWithDomain:@"com.tinyflow.audio"
+                                              code:7
+                                          userInfo:@{ NSLocalizedDescriptionKey: asyncMessage }];
+    TFAudioEnded handler = gTestEndedHandler;
+    gTestEndedHandler = nil;
+    handler(asyncError);
+    check(wait_until(1.0, ^BOOL { return gState == TF_MICROPHONE_ERROR; }),
+          "Async capture failure during Recording must move to TF_MICROPHONE_ERROR.");
+    check(gTestCancelCalls >= 1 && gActiveCapture == nil && !gHoldOwnedCapture,
+          "Async capture failure must cancel/discard the active capture.");
+    check(!gTestCancelHotKeyActive, "Async capture failure must stop the Escape cancel hotkey.");
+    check(gLastOverlayMode == TF_OVERLAY_STANDARD && gLastOverlayStatus == TF_MICROPHONE_ERROR,
+          "Async capture failure must hide the Fn bubble and show the error status.");
+    check([gLastErrorDetail isEqualToString:asyncMessage],
+          "Async capture failure must preserve the audio error message.");
+
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Next dictation after async capture failure must reach Recording.");
+    tf_perform_escape_cancel();
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY && !gTestCancelHotKeyActive; }),
+          "Cancel after async failure recovery must return to Ready.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -730,6 +822,7 @@ int main(void) {
         test_missing_model_blocks_dictation();
         test_escape_cancel_and_toggle_actions();
         test_preload_after_capture_start();
+        test_empty_pcm_failure_recovery_and_async_cancel();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

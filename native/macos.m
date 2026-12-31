@@ -1249,6 +1249,10 @@ static TFCaptureContext *tf_build_capture_context(uint64_t generation) {
     return ctx;
 }
 
+static NSString *tf_microphone_no_audio_message(void) {
+    return @"No audio frames arrived from the microphone. The microphone may be disconnected, the Mac lid may be closed, or no input device is available. Check the connection, reopen the lid, choose another input in Settings, and try again.";
+}
+
 static void tf_begin_recording(TFCaptureContext *ctx) {
     if (ctx == nil || ctx.generation != gCaptureGeneration) {
         return;
@@ -1276,9 +1280,10 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
                     gActiveCapture = nil;
                 }
                 gHoldOwnedCapture = NO;
+                gFnSessionSuppressesOverlay = NO;
                 gLastErrorDetail = endError.localizedDescription.length > 0
                     ? endError.localizedDescription
-                    : @"Recording stopped unexpectedly.";
+                    : @"Recording stopped unexpectedly. Check the microphone connection, choose another input in Settings, and try again.";
                 tf_refresh_menu();
                 tf_dispatch_capture_event(TF_CAPTURE_FAILED, generation);
             }
@@ -1288,9 +1293,10 @@ static void tf_begin_recording(TFCaptureContext *ctx) {
 
     if (!started) {
         gHoldOwnedCapture = NO;
+        gFnSessionSuppressesOverlay = NO;
         gLastErrorDetail = err.localizedDescription.length > 0
             ? err.localizedDescription
-            : @"Could not start microphone recording.";
+            : @"Could not start microphone capture. The microphone may be disconnected, the Mac lid may be closed, or the input device may be unavailable. Check the connection, reopen the lid, choose another input in Settings, and try again.";
         tf_refresh_menu();
         tf_dispatch_capture_event(TF_CAPTURE_FAILED, generation);
         return;
@@ -1533,8 +1539,8 @@ void tf_finish_capture(void) {
         }
 
         if (pcmData.length < sizeof(float)) {
-            gLastErrorDetail = @"No audio captured.";
-            tf_dispatch_capture_event(TF_NO_SPEECH, generation);
+            gLastErrorDetail = tf_microphone_no_audio_message();
+            tf_dispatch_capture_event(TF_CAPTURE_FAILED, generation);
             return;
         }
 

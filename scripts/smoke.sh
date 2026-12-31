@@ -194,6 +194,57 @@ if [[ "$speech_lc" != *hello* ]] || { [[ "$speech_lc" != *smoke* ]] && [[ "$spee
     exit 1
 fi
 
+echo "Generating short one-word utterance WAV via say + afconvert..."
+say -o "$tmp/yes.aiff" "Yes."
+afconvert -f WAVE -d LEI16@16000 -c 1 "$tmp/yes.aiff" "$tmp/yes.wav"
+echo "Running CLI transcription on short one-word utterance..."
+yes_out="$("$bin" --transcribe "$tmp/yes.wav" --model "$model")"
+echo "  short utterance output: $yes_out"
+yes_lc="$(printf '%s' "$yes_out" | tr '[:upper:]' '[:lower:]')"
+if [[ "$yes_lc" != *yes* ]]; then
+    echo "FAIL: short utterance 'Yes.' was not preserved: $yes_out" >&2
+    exit 1
+fi
+
+echo "Trimming trailing 150 ms to simulate a clipped release tail..."
+/usr/bin/perl -e '
+    my ($in, $out, $trim_ms) = @ARGV;
+    open my $fh, "<:raw", $in or die "open $in: $!";
+    local $/;
+    my $wav = <$fh>;
+    close $fh;
+    my $pos = 12;
+    my ($data_pos, $data_size);
+    while ($pos + 8 <= length($wav)) {
+        my $id = substr($wav, $pos, 4);
+        my $size = unpack("V", substr($wav, $pos + 4, 4));
+        if ($id eq "data") {
+            $data_pos = $pos;
+            $data_size = $size;
+            last;
+        }
+        $pos += 8 + $size + ($size & 1);
+    }
+    die "missing data chunk" unless defined $data_pos;
+    my $trim_bytes = $trim_ms * 16 * 2;
+    my $new_size = $data_size - $trim_bytes;
+    $new_size = 0 if $new_size < 0;
+    my $pcm = substr($wav, $data_pos + 8, $new_size);
+    my $head = substr($wav, 0, $data_pos + 8);
+    substr($head, $data_pos + 4, 4) = pack("V", $new_size);
+    substr($head, 4, 4) = pack("V", length($head) + length($pcm) - 8);
+    open my $oh, ">:raw", $out or die "open $out: $!";
+    print $oh $head, $pcm;
+    close $oh;
+' "$tmp/yes.wav" "$tmp/yes-clipped.wav" 150
+clipped_out="$("$bin" --transcribe "$tmp/yes-clipped.wav" --model "$model")"
+echo "  clipped-tail output: $clipped_out"
+clipped_lc="$(printf '%s' "$clipped_out" | tr '[:upper:]' '[:lower:]')"
+if [[ "$clipped_lc" != *yes* ]]; then
+    echo "FAIL: clipped short utterance 'Yes.' was not preserved: $clipped_out" >&2
+    exit 1
+fi
+
 echo "Running CLI transcription on silence using cached model..."
 silence_out="$("$bin" --transcribe "$tmp/silence.wav" --model "$model")"
 if [[ -n "$silence_out" ]]; then

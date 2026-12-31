@@ -93,6 +93,10 @@ test "error and empty outcomes and recovery via toggle" {
     assert mic_mid.next == .MicrophoneError
     assert mic_mid.actions == Actions.one(.ShowStatus(.MicrophoneError))
 
+    let mic_stop = transition(.Transcribing, .CaptureFailed)
+    assert mic_stop.next == .MicrophoneError
+    assert mic_stop.actions == Actions.one(.ShowStatus(.MicrophoneError))
+
     let empty = transition(.Transcribing, .NoSpeech)
     assert empty.next == .Empty
     assert empty.actions == Actions.one(.ShowStatus(.Empty))
@@ -126,7 +130,7 @@ test "out-of-order events are ignored without side effects" {
             assert r.next == state
             assert r.actions == Actions.none()
         }
-        if state != .Starting && state != .Recording {
+        if state != .Starting && state != .Recording && state != .Transcribing {
             let r = transition(state, .CaptureFailed)
             assert r.next == state
             assert r.actions == Actions.none()

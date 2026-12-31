@@ -147,7 +147,7 @@ pub fn transition(state: State, event: Event) -> Transition {
             actions: Actions.two(.ShowStatus(.Starting), .StartCapture),
         },
         (.Starting, .CaptureStarted) => move_to(.Recording),
-        (.Starting | .Recording, .CaptureFailed) => move_to(.MicrophoneError),
+        (.Starting | .Recording | .Transcribing, .CaptureFailed) => move_to(.MicrophoneError),
         (.Starting, .HoldEnd) => Transition {
             next: .Ready,
             actions: Actions.two(.CancelCapture, .ShowStatus(.Ready)),
