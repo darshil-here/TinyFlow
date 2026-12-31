@@ -5,6 +5,7 @@
 
 #import "../include/tinyflow-ui.h"
 #include "../include/tinyflow-models.h"
+#import "../include/tinyflow-history.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -498,6 +499,7 @@ NSInteger tf_setting_history_retention_days(void) {
 void tf_set_pref_history_retention_days(NSInteger days) {
     if (!tf_history_retention_is_valid(days)) days = 7;
     [[NSUserDefaults standardUserDefaults] setInteger:days forKey:kTFPrefHistoryRetentionDays];
+    tf_history_apply_retention();
     tf_pref_notify(NO);
 }
 
@@ -507,6 +509,7 @@ BOOL tf_setting_history_keep_recordings(void) {
 
 void tf_set_pref_history_keep_recordings(BOOL enabled) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefHistoryKeepRecordings];
+    tf_history_apply_keep_recordings();
     tf_pref_notify(NO);
 }
 

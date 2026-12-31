@@ -22,6 +22,8 @@ static NSUInteger gPrefsDidChangeCalls = 0;
 void tf_input_preferences_changed(void) { gInputPrefsChangedCalls++; }
 void tf_settings_preferences_did_change(void) { gPrefsDidChangeCalls++; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
+void tf_history_apply_retention(void) {}
+void tf_history_apply_keep_recordings(void) {}
 
 @interface TestDefaults : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *store;
