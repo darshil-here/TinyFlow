@@ -314,6 +314,11 @@ NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
 NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
 NSString *tf_setting_microphone_uid(void) { return @""; }
+void tf_audio_release_warm_idle(void) {}
+void tf_audio_preferences_changed(void) {}
+void tf_audio_other_audio_begin(void) {}
+void tf_audio_other_audio_end(void) {}
+void tf_audio_shutdown(void) {}
 uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }

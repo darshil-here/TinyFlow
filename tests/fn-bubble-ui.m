@@ -139,6 +139,9 @@ void tf_relaunch_app(void) {}
 NSInteger tf_duplicate_instance_count(void) { return 0; }
 NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_setting_microphone_uid(void) { return @""; }
+BOOL tf_setting_prefer_builtin_mic(void) { return YES; }
+BOOL tf_setting_turn_off_mic_when_not_dictating(void) { return YES; }
+TFOtherAudioAction tf_setting_other_audio_action(void) { return TFOtherAudioActionDoNothing; }
 uint32_t tf_setting_dictation_key(void) { return TF_DICTATION_KEY_RIGHT_OPTION; }
 BOOL tf_setting_double_tap_enabled(void) { return YES; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return tf_toggle_shortcut_none(); }

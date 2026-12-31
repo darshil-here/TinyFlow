@@ -97,17 +97,18 @@ static NSString *tf_audio_resume_message(void) {
 
 #pragma mark - CoreAudio Read-Only Enumeration & Resolution
 
-static BOOL tf_audio_device_u32_property(AudioDeviceID deviceID,
-                                         AudioObjectPropertySelector selector,
-                                         AudioObjectPropertyScope scope,
-                                         UInt32 *outValue) {
+static BOOL tf_audio_device_u32_property_element(AudioDeviceID deviceID,
+                                                AudioObjectPropertySelector selector,
+                                                AudioObjectPropertyScope scope,
+                                                UInt32 element,
+                                                UInt32 *outValue) {
     if (deviceID == kAudioObjectUnknown || outValue == NULL) {
         return NO;
     }
     AudioObjectPropertyAddress addr = {
         selector,
         scope,
-        kAudioObjectPropertyElementMain
+        element
     };
     if (!AudioObjectHasProperty(deviceID, &addr)) {
         return NO;
@@ -120,6 +121,40 @@ static BOOL tf_audio_device_u32_property(AudioDeviceID deviceID,
     }
     *outValue = value;
     return YES;
+}
+
+static BOOL tf_audio_device_u32_property(AudioDeviceID deviceID,
+                                         AudioObjectPropertySelector selector,
+                                         AudioObjectPropertyScope scope,
+                                         UInt32 *outValue) {
+    return tf_audio_device_u32_property_element(deviceID, selector, scope,
+                                                kAudioObjectPropertyElementMain, outValue);
+}
+
+static BOOL tf_audio_device_set_u32_property(AudioDeviceID deviceID,
+                                             AudioObjectPropertySelector selector,
+                                             AudioObjectPropertyScope scope,
+                                             UInt32 element,
+                                             UInt32 value) {
+    if (deviceID == kAudioObjectUnknown) {
+        return NO;
+    }
+    AudioObjectPropertyAddress addr = {
+        selector,
+        scope,
+        element
+    };
+    if (!AudioObjectHasProperty(deviceID, &addr)) {
+        return NO;
+    }
+    return AudioObjectSetPropertyData(deviceID, &addr, 0, NULL, sizeof(value), &value) == noErr;
+}
+
+static BOOL tf_audio_device_transport_type(AudioDeviceID deviceID, UInt32 *outTransport) {
+    return tf_audio_device_u32_property(deviceID,
+                                        kAudioDevicePropertyTransportType,
+                                        kAudioObjectPropertyScopeGlobal,
+                                        outTransport);
 }
 
 static BOOL tf_audio_device_is_alive(AudioDeviceID deviceID) {
@@ -248,6 +283,49 @@ static AudioDeviceID tf_audio_device_for_uid(NSString *uid) {
     return deviceID;
 }
 
+static AudioDeviceID tf_audio_builtin_input_device(void) {
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0, NULL, &size) != noErr ||
+        size < sizeof(AudioDeviceID)) {
+        return kAudioObjectUnknown;
+    }
+    UInt32 count = size / sizeof(AudioDeviceID);
+    AudioDeviceID *devices = (AudioDeviceID *)calloc(count, sizeof(AudioDeviceID));
+    if (devices == NULL) {
+        return kAudioObjectUnknown;
+    }
+    AudioDeviceID found = kAudioObjectUnknown;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, devices) == noErr) {
+        UInt32 returnedCount = size / sizeof(AudioDeviceID);
+        for (UInt32 i = 0; i < returnedCount; ++i) {
+            AudioDeviceID deviceID = devices[i];
+            if (deviceID == kAudioObjectUnknown) {
+                continue;
+            }
+            if (!tf_audio_device_is_alive(deviceID) || tf_audio_device_is_hidden(deviceID)) {
+                continue;
+            }
+            UInt32 transport = 0;
+            if (!tf_audio_device_transport_type(deviceID, &transport) ||
+                transport != kAudioDeviceTransportTypeBuiltIn) {
+                continue;
+            }
+            if (tf_audio_device_input_channel_count(deviceID) == 0) {
+                continue;
+            }
+            found = deviceID;
+            break;
+        }
+    }
+    free(devices);
+    return found;
+}
+
 static AudioDeviceID tf_audio_resolve_device(NSString *deviceUID,
                                              BOOL *outFollowedDefault,
                                              NSError * _Nullable * _Nullable outError) {
@@ -268,6 +346,21 @@ static AudioDeviceID tf_audio_resolve_device(NSString *deviceUID,
                                : @"The selected microphone is unavailable. Check that it is connected, choose another input in Settings, and try again.");
         return kAudioObjectUnknown;
     }
+
+    if (followDefault && tf_setting_prefer_builtin_mic()) {
+        UInt32 transport = 0;
+        if (tf_audio_device_transport_type(deviceID, &transport) &&
+            (transport == kAudioDeviceTransportTypeBluetooth ||
+             transport == kAudioDeviceTransportTypeBluetoothLE)) {
+            AudioDeviceID builtin = tf_audio_builtin_input_device();
+            if (builtin != kAudioObjectUnknown && builtin != deviceID &&
+                tf_audio_device_is_alive(builtin) &&
+                tf_audio_device_input_channel_count(builtin) > 0) {
+                deviceID = builtin;
+            }
+        }
+    }
+
     if (!tf_audio_device_is_alive(deviceID)) {
         tf_audio_set_error(outError,
                            TFAudioErrorDeviceUnavailable,
@@ -335,6 +428,179 @@ NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) {
         }];
         return [options copy];
     }
+}
+
+#pragma mark - Other Audio Suppression (Output Device)
+
+typedef struct {
+    BOOL active;
+    TFOtherAudioAction action;
+    AudioDeviceID deviceID;
+    BOOL muteSaved;
+    UInt32 previousMute;
+    BOOL volumeSaved;
+    Float32 previousVolume;
+    Float32 appliedVolume;
+    UInt32 volumeElement;
+} TFOtherAudioState;
+
+static TFOtherAudioState gOtherAudio = {0};
+
+static AudioDeviceID tf_audio_default_output_device(void) {
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioDeviceID deviceID = kAudioObjectUnknown;
+    UInt32 size = sizeof(deviceID);
+    OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &deviceID);
+    if (status != noErr || size != sizeof(deviceID)) {
+        return kAudioObjectUnknown;
+    }
+    return deviceID;
+}
+
+static BOOL tf_audio_output_volume_get(AudioDeviceID deviceID, Float32 *outVolume, UInt32 *outElement) {
+    if (deviceID == kAudioObjectUnknown || outVolume == NULL) {
+        return NO;
+    }
+    const UInt32 elements[] = {
+        kAudioObjectPropertyElementMain,
+        1,
+        2,
+    };
+    for (size_t i = 0; i < sizeof(elements) / sizeof(elements[0]); ++i) {
+        AudioObjectPropertyAddress addr = {
+            kAudioDevicePropertyVolumeScalar,
+            kAudioObjectPropertyScopeOutput,
+            elements[i]
+        };
+        if (!AudioObjectHasProperty(deviceID, &addr)) {
+            continue;
+        }
+        Float32 value = 0.0f;
+        UInt32 size = sizeof(value);
+        if (AudioObjectGetPropertyData(deviceID, &addr, 0, NULL, &size, &value) == noErr &&
+            size == sizeof(value)) {
+            *outVolume = value;
+            if (outElement != NULL) {
+                *outElement = elements[i];
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL tf_audio_output_volume_set(AudioDeviceID deviceID, UInt32 element, Float32 volume) {
+    if (deviceID == kAudioObjectUnknown) {
+        return NO;
+    }
+    if (volume < 0.0f) volume = 0.0f;
+    if (volume > 1.0f) volume = 1.0f;
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyVolumeScalar,
+        kAudioObjectPropertyScopeOutput,
+        element
+    };
+    if (!AudioObjectHasProperty(deviceID, &addr)) {
+        return NO;
+    }
+    return AudioObjectSetPropertyData(deviceID, &addr, 0, NULL, sizeof(volume), &volume) == noErr;
+}
+
+static void tf_audio_other_audio_restore_state(void) {
+    if (!gOtherAudio.active) {
+        return;
+    }
+    AudioDeviceID deviceID = gOtherAudio.deviceID;
+    BOOL available = (deviceID != kAudioObjectUnknown && tf_audio_device_is_alive(deviceID));
+    if (available && gOtherAudio.muteSaved) {
+        tf_audio_device_set_u32_property(deviceID,
+                                         kAudioDevicePropertyMute,
+                                         kAudioObjectPropertyScopeOutput,
+                                         kAudioObjectPropertyElementMain,
+                                         gOtherAudio.previousMute);
+    }
+    if (available && gOtherAudio.volumeSaved) {
+        Float32 current = 0.0f;
+        UInt32 currentElement = 0;
+        if (tf_audio_output_volume_get(deviceID, &current, &currentElement) &&
+            currentElement == gOtherAudio.volumeElement &&
+            fabsf(current - gOtherAudio.appliedVolume) <= 0.01f) {
+            tf_audio_output_volume_set(deviceID, gOtherAudio.volumeElement, gOtherAudio.previousVolume);
+        }
+    }
+    memset(&gOtherAudio, 0, sizeof(gOtherAudio));
+}
+
+void tf_audio_other_audio_begin(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ tf_audio_other_audio_begin(); });
+        return;
+    }
+    if (gOtherAudio.active) {
+        tf_audio_other_audio_restore_state();
+    }
+    TFOtherAudioAction action = tf_setting_other_audio_action();
+    if (action == TFOtherAudioActionDoNothing) {
+        return;
+    }
+    AudioDeviceID deviceID = tf_audio_default_output_device();
+    if (deviceID == kAudioObjectUnknown || !tf_audio_device_is_alive(deviceID)) {
+        return;
+    }
+    if (action == TFOtherAudioActionMute) {
+        UInt32 previous = 0;
+        if (!tf_audio_device_u32_property(deviceID,
+                                          kAudioDevicePropertyMute,
+                                          kAudioObjectPropertyScopeOutput,
+                                          &previous)) {
+            return;
+        }
+        if (!tf_audio_device_set_u32_property(deviceID,
+                                              kAudioDevicePropertyMute,
+                                              kAudioObjectPropertyScopeOutput,
+                                              kAudioObjectPropertyElementMain,
+                                              1)) {
+            return;
+        }
+        gOtherAudio.active = YES;
+        gOtherAudio.action = action;
+        gOtherAudio.deviceID = deviceID;
+        gOtherAudio.muteSaved = YES;
+        gOtherAudio.previousMute = previous;
+        return;
+    }
+    if (action == TFOtherAudioActionLowerVolume) {
+        Float32 previous = 0.0f;
+        UInt32 element = kAudioObjectPropertyElementMain;
+        if (!tf_audio_output_volume_get(deviceID, &previous, &element)) {
+            return;
+        }
+        Float32 target = previous * 0.2f;
+        if (target < 0.0f) target = 0.0f;
+        if (target > 1.0f) target = 1.0f;
+        if (!tf_audio_output_volume_set(deviceID, element, target)) {
+            return;
+        }
+        gOtherAudio.active = YES;
+        gOtherAudio.action = action;
+        gOtherAudio.deviceID = deviceID;
+        gOtherAudio.volumeSaved = YES;
+        gOtherAudio.previousVolume = previous;
+        gOtherAudio.appliedVolume = target;
+        gOtherAudio.volumeElement = element;
+    }
+}
+
+void tf_audio_other_audio_end(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_sync(dispatch_get_main_queue(), ^{ tf_audio_other_audio_end(); });
+        return;
+    }
+    tf_audio_other_audio_restore_state();
 }
 
 #pragma mark - PCM Normalization & Bounded Append
@@ -452,7 +718,9 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     BOOL _active;
     BOOL _tapInstalled;
     BOOL _ending;
+    BOOL _idleWarm;
     AudioDeviceID _boundDeviceID;
+    AudioDeviceID _defaultInputDeviceID;
     BOOL _followsDefault;
     BOOL _observingAlive;
     BOOL _observingDefault;
@@ -476,8 +744,10 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 
 - (BOOL)isActiveLocked;
 - (BOOL)isCapturingLocked;
+- (BOOL)isIdleWarmLocked;
 - (float)currentLevelLocked;
 - (void)handleEngineConfigurationChange;
+- (void)handleIdleWarmConfigurationChange;
 - (void)handleTapBuffer:(AVAudioPCMBuffer *)buffer;
 - (void)flushConverterLocked;
 - (void)startNoFramesWatchdog;
@@ -485,8 +755,14 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 - (void)finishAsyncWithError:(NSError * _Nullable)error;
 - (NSData *)stopAndTakeData;
 - (void)cancelAndDiscard;
+- (BOOL)canReuseForDevice:(AudioDeviceID)deviceID followsDefault:(BOOL)followsDefault;
+- (BOOL)resumeRecordingWithChunkHandler:(nullable TFAudioChunkHandler)chunkHandler ended:(TFAudioEnded)ended;
+- (void)parkWarmIdle;
+- (void)invalidateWarmIdle;
 
 @end
+
+static _TFAudioSession * _Nullable gWarmSession = nil;
 
 @implementation _TFAudioSession
 
@@ -528,6 +804,13 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     return capturing;
 }
 
+- (BOOL)isIdleWarmLocked {
+    os_unfair_lock_lock(&_lock);
+    BOOL warm = _idleWarm;
+    os_unfair_lock_unlock(&_lock);
+    return warm;
+}
+
 - (float)currentLevelLocked {
     os_unfair_lock_lock(&_lock);
     float level = (_active && !_ending) ? _currentLevel : 0.0f;
@@ -536,6 +819,10 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
 }
 
 - (void)handleEngineConfigurationChange {
+    if ([self isIdleWarmLocked]) {
+        [self handleIdleWarmConfigurationChange];
+        return;
+    }
     if (![self isCapturingLocked]) {
         return;
     }
@@ -546,7 +833,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         }
         return;
     }
-    if (_followsDefault && tf_audio_default_input_device() != _boundDeviceID) {
+    if (_followsDefault && tf_audio_default_input_device() != _defaultInputDeviceID) {
         if ([self isCapturingLocked]) {
             [self finishAsyncWithError:tf_audio_error(TFAudioErrorRouteChanged,
                                                       @"The default microphone changed during recording. Try again, or choose a fixed input in Settings.")];
@@ -609,6 +896,185 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     }
     if ([self isCapturingLocked]) {
         [self finishAsyncWithError:tf_audio_error(TFAudioErrorEngineStartFailed, tf_audio_resume_message())];
+    }
+}
+
+- (void)handleIdleWarmConfigurationChange {
+    if (![self isIdleWarmLocked]) {
+        return;
+    }
+    if (!tf_audio_device_is_alive(_boundDeviceID)) {
+        [self invalidateWarmIdle];
+        return;
+    }
+    if (_followsDefault && tf_audio_default_input_device() != _defaultInputDeviceID) {
+        [self invalidateWarmIdle];
+        return;
+    }
+    AVAudioEngine *engine = _engine;
+    if (engine == nil) {
+        [self invalidateWarmIdle];
+        return;
+    }
+    AudioDeviceID currentDevice = kAudioObjectUnknown;
+    AVAudioFormat *hardwareFormat = nil;
+    @try {
+        AVAudioInputNode *input = engine.inputNode;
+        currentDevice = tf_audio_unit_device(input.audioUnit);
+        hardwareFormat = [input inputFormatForBus:0];
+    } @catch (NSException *exception) {
+        (void)exception;
+        [self invalidateWarmIdle];
+        return;
+    }
+    if (currentDevice != _boundDeviceID || hardwareFormat == nil ||
+        hardwareFormat.sampleRate != _inputFormat.sampleRate ||
+        hardwareFormat.channelCount != _inputFormat.channelCount) {
+        [self invalidateWarmIdle];
+        return;
+    }
+    if (engine.isRunning) {
+        return;
+    }
+    if (_configurationRestarts < kTFAudioMaxConfigurationRestarts) {
+        _configurationRestarts++;
+        NSError *restartError = nil;
+        @try {
+            if ([engine startAndReturnError:&restartError]) {
+                return;
+            }
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+    }
+    [self invalidateWarmIdle];
+}
+
+- (BOOL)canReuseForDevice:(AudioDeviceID)deviceID followsDefault:(BOOL)followsDefault {
+    if (![self isIdleWarmLocked]) {
+        return NO;
+    }
+    if (_engine == nil || _boundDeviceID != deviceID || _followsDefault != followsDefault) {
+        return NO;
+    }
+    if (!_tapInstalled) {
+        return NO;
+    }
+    if (!tf_audio_device_is_alive(_boundDeviceID)) {
+        return NO;
+    }
+    if (_followsDefault && tf_audio_default_input_device() != _defaultInputDeviceID) {
+        return NO;
+    }
+    AudioDeviceID currentDevice = kAudioObjectUnknown;
+    AVAudioFormat *hardwareFormat = nil;
+    @try {
+        AVAudioInputNode *input = _engine.inputNode;
+        currentDevice = tf_audio_unit_device(input.audioUnit);
+        hardwareFormat = [input inputFormatForBus:0];
+    } @catch (NSException *exception) {
+        (void)exception;
+        return NO;
+    }
+    if (currentDevice != _boundDeviceID || hardwareFormat == nil) {
+        return NO;
+    }
+    return hardwareFormat.sampleRate == _inputFormat.sampleRate &&
+           hardwareFormat.channelCount == _inputFormat.channelCount;
+}
+
+- (BOOL)resumeRecordingWithChunkHandler:(nullable TFAudioChunkHandler)chunkHandler ended:(TFAudioEnded)ended {
+    if (![self isIdleWarmLocked] || _engine == nil) {
+        return NO;
+    }
+    AVAudioFormat *targetFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                   sampleRate:kTFAudioSampleRate
+                                                                     channels:1
+                                                                  interleaved:NO];
+    AVAudioConverter *converter = [[AVAudioConverter alloc] initFromFormat:_inputFormat toFormat:targetFormat];
+    if (targetFormat == nil || converter == nil) {
+        [self invalidateWarmIdle];
+        return NO;
+    }
+    AVAudioEngine *engine = _engine;
+    if (!engine.isRunning) {
+        NSError *startError = nil;
+        BOOL started = NO;
+        @try {
+            [engine prepare];
+            started = [engine startAndReturnError:&startError];
+        } @catch (NSException *exception) {
+            (void)exception;
+            started = NO;
+        }
+        if (!started) {
+            [self invalidateWarmIdle];
+            return NO;
+        }
+    }
+    os_unfair_lock_lock(&_lock);
+    _pcmData = [[NSMutableData alloc] initWithCapacity:kTFAudioInitialBytes];
+    _targetFormat = targetFormat;
+    _converter = converter;
+    _endedBlock = [ended copy];
+    _chunkHandler = [chunkHandler copy];
+    _capturedFrames = 0;
+    _currentLevel = 0.0f;
+    _configurationRestarts = 0;
+    _watchdogToken++;
+    _active = YES;
+    _ending = NO;
+    _idleWarm = NO;
+    os_unfair_lock_unlock(&_lock);
+    return YES;
+}
+
+- (void)parkWarmIdle {
+    if (gWarmSession != nil && gWarmSession != self) {
+        _TFAudioSession *old = gWarmSession;
+        gWarmSession = nil;
+        [old invalidateWarmIdle];
+    }
+    gWarmSession = self;
+    AVAudioEngine *engine = _engine;
+    if (engine != nil && !engine.isRunning) {
+        NSError *startError = nil;
+        BOOL started = NO;
+        @try {
+            [engine prepare];
+            started = [engine startAndReturnError:&startError];
+        } @catch (NSException *exception) {
+            (void)exception;
+            started = NO;
+        }
+        if (!started) {
+            [self invalidateWarmIdle];
+        }
+    }
+}
+
+- (void)invalidateWarmIdle {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self invalidateWarmIdle]; });
+        return;
+    }
+    if (gWarmSession == self) {
+        gWarmSession = nil;
+    }
+    os_unfair_lock_lock(&_lock);
+    BOOL wasWarm = _idleWarm;
+    _idleWarm = NO;
+    _active = NO;
+    _ending = YES;
+    _watchdogToken++;
+    _currentLevel = 0.0f;
+    _endedBlock = nil;
+    _chunkHandler = nil;
+    _pcmData = nil;
+    _converter = nil;
+    os_unfair_lock_unlock(&_lock);
+    if (wasWarm) {
+        [self teardownHardware];
     }
 }
 
@@ -790,6 +1256,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         BOOL shouldFail = (token == strongSelf->_watchdogToken &&
                            strongSelf->_active &&
                            !strongSelf->_ending &&
+                           !strongSelf->_idleWarm &&
                            strongSelf->_capturedFrames == 0);
         os_unfair_lock_unlock(&strongSelf->_lock);
         if (!shouldFail) {
@@ -853,12 +1320,16 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     }
     _active = NO;
     _ending = YES;
+    _idleWarm = NO;
     _watchdogToken++;
     _currentLevel = 0.0f;
     ended = _endedBlock;
     _endedBlock = nil;
     _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
+    if (gWarmSession == self) {
+        gWarmSession = nil;
+    }
 
     [self teardownHardware];
 
@@ -885,6 +1356,24 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
 
+    BOOL keepWarm = (!tf_setting_turn_off_mic_when_not_dictating() && _engine != nil);
+    if (keepWarm) {
+        NSMutableData *taken = nil;
+        os_unfair_lock_lock(&_lock);
+        if (wasActive) {
+            [self flushConverterLocked];
+        }
+        taken = _pcmData;
+        _pcmData = nil;
+        _converter = nil;
+        _idleWarm = YES;
+        _ending = NO;
+        _currentLevel = 0.0f;
+        os_unfair_lock_unlock(&_lock);
+        [self parkWarmIdle];
+        return taken != nil ? taken : [NSData data];
+    }
+
     [self teardownHardware];
 
     NSMutableData *taken = nil;
@@ -895,6 +1384,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     taken = _pcmData;
     _pcmData = nil;
     _converter = nil;
+    _idleWarm = NO;
     os_unfair_lock_unlock(&_lock);
 
     return taken != nil ? taken : [NSData data];
@@ -910,15 +1400,52 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
     _chunkHandler = nil;
     os_unfair_lock_unlock(&_lock);
 
+    BOOL keepWarm = (!tf_setting_turn_off_mic_when_not_dictating() && _engine != nil);
+    if (keepWarm) {
+        os_unfair_lock_lock(&_lock);
+        _pcmData = nil;
+        _converter = nil;
+        _idleWarm = YES;
+        _ending = NO;
+        _currentLevel = 0.0f;
+        os_unfair_lock_unlock(&_lock);
+        [self parkWarmIdle];
+        return;
+    }
+
     [self teardownHardware];
 
     os_unfair_lock_lock(&_lock);
     _pcmData = nil;
     _converter = nil;
+    _idleWarm = NO;
     os_unfair_lock_unlock(&_lock);
 }
 
 @end
+
+void tf_audio_release_warm_idle(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ tf_audio_release_warm_idle(); });
+        return;
+    }
+    _TFAudioSession *warm = gWarmSession;
+    gWarmSession = nil;
+    if (warm != nil) {
+        [warm invalidateWarmIdle];
+    }
+}
+
+void tf_audio_preferences_changed(void) {
+    if (tf_setting_turn_off_mic_when_not_dictating()) {
+        tf_audio_release_warm_idle();
+    }
+}
+
+void tf_audio_shutdown(void) {
+    tf_audio_release_warm_idle();
+    tf_audio_other_audio_end();
+}
 
 #pragma mark - TFAudioCapture
 
@@ -948,10 +1475,28 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         self.session = nil;
     }
 
+    BOOL keepWarm = !tf_setting_turn_off_mic_when_not_dictating();
+    if (!keepWarm) {
+        tf_audio_release_warm_idle();
+    }
+
     BOOL followDefault = NO;
     AudioDeviceID deviceID = tf_audio_resolve_device(deviceUID, &followDefault, error);
     if (deviceID == kAudioObjectUnknown) {
         return NO;
+    }
+
+    if (gWarmSession != nil) {
+        if (keepWarm &&
+            [gWarmSession canReuseForDevice:deviceID followsDefault:followDefault] &&
+            [gWarmSession resumeRecordingWithChunkHandler:self.chunkHandler ended:ended]) {
+            _TFAudioSession *warm = gWarmSession;
+            gWarmSession = nil;
+            self.session = warm;
+            [warm startNoFramesWatchdog];
+            return YES;
+        }
+        tf_audio_release_warm_idle();
     }
 
     AVAudioEngine *engine = [[AVAudioEngine alloc] init];
@@ -1037,6 +1582,7 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
                                                           targetFormat:targetFormat
                                                              converter:converter
                                                                  ended:ended];
+    session->_defaultInputDeviceID = followDefault ? tf_audio_default_input_device() : kAudioObjectUnknown;
     session.chunkHandler = self.chunkHandler;
     __weak _TFAudioSession *weakSession = session;
 
@@ -1061,7 +1607,16 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
         (void)inNumberAddresses;
         (void)inAddresses;
         _TFAudioSession *strongSession = weakSession;
-        if (strongSession == nil || ![strongSession isCapturingLocked]) {
+        if (strongSession == nil) {
+            return;
+        }
+        if ([strongSession isIdleWarmLocked]) {
+            if (!tf_audio_device_is_alive(strongSession->_boundDeviceID)) {
+                [strongSession invalidateWarmIdle];
+            }
+            return;
+        }
+        if (![strongSession isCapturingLocked]) {
             return;
         }
         if (!tf_audio_device_is_alive(strongSession->_boundDeviceID)) {
@@ -1084,16 +1639,24 @@ static size_t tf_audio_append_f32_bounded(NSMutableData *dst,
             kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
-        AudioDeviceID initialDefault = deviceID;
         session.defaultListener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
             (void)inNumberAddresses;
             (void)inAddresses;
             _TFAudioSession *strongSession = weakSession;
-            if (strongSession == nil || ![strongSession isCapturingLocked]) {
+            if (strongSession == nil) {
+                return;
+            }
+            if ([strongSession isIdleWarmLocked]) {
+                if (tf_audio_default_input_device() != strongSession->_defaultInputDeviceID) {
+                    [strongSession invalidateWarmIdle];
+                }
+                return;
+            }
+            if (![strongSession isCapturingLocked]) {
                 return;
             }
             AudioDeviceID currentDefault = tf_audio_default_input_device();
-            if (currentDefault != initialDefault) {
+            if (currentDefault != strongSession->_defaultInputDeviceID) {
                 [strongSession finishAsyncWithError:
                     tf_audio_error(TFAudioErrorRouteChanged,
                                    @"The default microphone changed during recording. Try again, or choose a fixed input in Settings.")];

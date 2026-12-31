@@ -2,8 +2,12 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 
+#include "tinyflow-settings.h"
+
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const AudioDeviceID testDevice = 42;
 
@@ -11,6 +15,55 @@ static AudioDeviceID testDefaultDevice = 42;
 static AudioDeviceID testUnitDevice = 42;
 static UInt32 testDeviceAlive = 1;
 static BOOL testFailAllStarts = NO;
+static UInt32 testDeviceTransport = kAudioDeviceTransportTypeBuiltIn;
+static NSString *const testDeviceUIDString = @"test-device-42";
+
+typedef struct {
+    AudioDeviceID id;
+    char uid[64];
+    UInt32 transport;
+    UInt32 inputChannels;
+    UInt32 alive;
+    UInt32 hidden;
+} TestExtraDevice;
+
+static const UInt32 kTestMaxExtraDevices = 4;
+static TestExtraDevice testExtraDevices[4];
+static UInt32 testExtraDeviceCount = 0;
+
+static AudioDeviceID testDefaultOutputDevice = 100;
+static AudioDeviceID testOutputDevice = 100;
+static UInt32 testOutputAlive = 1;
+static UInt32 testOutputHasMute = 1;
+static UInt32 testOutputHasVolume = 1;
+static UInt32 testOutputMute = 0;
+static Float32 testOutputVolume = 0.8f;
+static UInt32 testOutputMuteSetCalls = 0;
+static UInt32 testOutputVolumeSetCalls = 0;
+
+static BOOL testPreferBuiltinMic = YES;
+static BOOL testTurnOffMic = YES;
+static TFOtherAudioAction testOtherAudioAction = TFOtherAudioActionDoNothing;
+
+static TestExtraDevice *test_find_extra(AudioDeviceID deviceID) {
+    for (UInt32 i = 0; i < testExtraDeviceCount; i++) {
+        if (testExtraDevices[i].id == deviceID) return &testExtraDevices[i];
+    }
+    return NULL;
+}
+
+static void test_add_extra_device(AudioDeviceID deviceID, const char *uid, UInt32 transport,
+                                  UInt32 inputChannels, UInt32 alive, UInt32 hidden) {
+    if (testExtraDeviceCount >= kTestMaxExtraDevices) return;
+    TestExtraDevice *d = &testExtraDevices[testExtraDeviceCount++];
+    memset(d, 0, sizeof(*d));
+    d->id = deviceID;
+    snprintf(d->uid, sizeof(d->uid), "%s", uid ?: "");
+    d->transport = transport;
+    d->inputChannels = inputChannels;
+    d->alive = alive;
+    d->hidden = hidden;
+}
 
 @interface TestInput : NSObject
 @property (nonatomic, strong) AVAudioFormat *format;
@@ -68,41 +121,222 @@ static __weak TestEngine *latestEngine;
 }
 @end
 
-static OSStatus test_get_property(const AudioObjectPropertyAddress *address, void *out) {
+static OSStatus test_get_property(AudioDeviceID deviceID,
+                                  const AudioObjectPropertyAddress *address,
+                                  UInt32 qualifierSize,
+                                  const void *qualifier,
+                                  UInt32 *ioSize,
+                                  void *out) {
+    UInt32 size = ioSize != NULL ? *ioSize : 0;
     switch (address->mSelector) {
         case kAudioHardwarePropertyDefaultInputDevice:
             *(AudioDeviceID *)out = testDefaultDevice;
             return noErr;
-        case kAudioDevicePropertyDeviceIsAlive:
-            *(UInt32 *)out = testDeviceAlive;
+        case kAudioHardwarePropertyDefaultOutputDevice:
+            *(AudioDeviceID *)out = testDefaultOutputDevice;
             return noErr;
-        case kAudioDevicePropertyStreamConfiguration: {
-            AudioBufferList *buffers = out;
-            buffers->mNumberBuffers = 1;
-            buffers->mBuffers[0].mNumberChannels = 1;
+        case kAudioHardwarePropertyDevices: {
+            AudioDeviceID ids[1 + 4];
+            UInt32 count = 0;
+            ids[count++] = testDevice;
+            for (UInt32 i = 0; i < testExtraDeviceCount; i++) {
+                ids[count++] = testExtraDevices[i].id;
+            }
+            if (size < count * sizeof(AudioDeviceID)) return kAudioHardwareBadPropertySizeError;
+            memcpy(out, ids, count * sizeof(AudioDeviceID));
+            if (ioSize != NULL) *ioSize = count * sizeof(AudioDeviceID);
             return noErr;
         }
+        case kAudioHardwarePropertyTranslateUIDToDevice: {
+            if (qualifier == NULL || qualifierSize != sizeof(CFStringRef)) {
+                return kAudioHardwareUnknownPropertyError;
+            }
+            CFStringRef cfUID = *(const CFStringRef *)qualifier;
+            NSString *uid = (__bridge NSString *)cfUID;
+            AudioDeviceID matched = kAudioObjectUnknown;
+            if ([uid isEqualToString:testDeviceUIDString]) {
+                matched = testDevice;
+            } else {
+                for (UInt32 i = 0; i < testExtraDeviceCount; i++) {
+                    if ([uid isEqualToString:[NSString stringWithUTF8String:testExtraDevices[i].uid]]) {
+                        matched = testExtraDevices[i].id;
+                        break;
+                    }
+                }
+            }
+            *(AudioDeviceID *)out = matched;
+            return noErr;
+        }
+        case kAudioDevicePropertyDeviceIsAlive:
+            if (deviceID == testDevice) {
+                *(UInt32 *)out = testDeviceAlive;
+                return noErr;
+            }
+            if (deviceID == testOutputDevice) {
+                *(UInt32 *)out = testOutputAlive;
+                return noErr;
+            }
+            if (test_find_extra(deviceID) != NULL) {
+                *(UInt32 *)out = test_find_extra(deviceID)->alive;
+                return noErr;
+            }
+            return kAudioHardwareUnknownPropertyError;
+        case kAudioDevicePropertyIsHidden:
+            if (deviceID == testDevice || deviceID == testOutputDevice) {
+                *(UInt32 *)out = 0;
+                return noErr;
+            }
+            if (test_find_extra(deviceID) != NULL) {
+                *(UInt32 *)out = test_find_extra(deviceID)->hidden;
+                return noErr;
+            }
+            return kAudioHardwareUnknownPropertyError;
+        case kAudioDevicePropertyTransportType:
+            if (deviceID == testDevice) {
+                *(UInt32 *)out = testDeviceTransport;
+                return noErr;
+            }
+            if (test_find_extra(deviceID) != NULL) {
+                *(UInt32 *)out = test_find_extra(deviceID)->transport;
+                return noErr;
+            }
+            if (deviceID == testOutputDevice) {
+                *(UInt32 *)out = kAudioDeviceTransportTypeBuiltIn;
+                return noErr;
+            }
+            return kAudioHardwareUnknownPropertyError;
+        case kAudioDevicePropertyStreamConfiguration: {
+            AudioBufferList *buffers = out;
+            if (deviceID == testDevice) {
+                buffers->mNumberBuffers = 1;
+                buffers->mBuffers[0].mNumberChannels = 1;
+                return noErr;
+            }
+            if (test_find_extra(deviceID) != NULL) {
+                buffers->mNumberBuffers = 1;
+                buffers->mBuffers[0].mNumberChannels = test_find_extra(deviceID)->inputChannels;
+                return noErr;
+            }
+            buffers->mNumberBuffers = 1;
+            buffers->mBuffers[0].mNumberChannels = 0;
+            return noErr;
+        }
+        case kAudioDevicePropertyDeviceUID: {
+            NSString *uid = nil;
+            if (deviceID == testDevice) uid = testDeviceUIDString;
+            else if (test_find_extra(deviceID) != NULL) {
+                uid = [NSString stringWithUTF8String:test_find_extra(deviceID)->uid];
+            } else if (deviceID == testOutputDevice) {
+                uid = @"test-output-100";
+            }
+            if (uid == nil) return kAudioHardwareUnknownPropertyError;
+            *(CFStringRef *)out = CFRetain((__bridge CFStringRef)uid);
+            return noErr;
+        }
+        case kAudioObjectPropertyName: {
+            *(CFStringRef *)out = CFRetain(CFSTR("Test Audio Device"));
+            return noErr;
+        }
+        case kAudioDevicePropertyMute:
+            if (deviceID != testOutputDevice || !testOutputAlive || !testOutputHasMute ||
+                address->mElement != kAudioObjectPropertyElementMain) {
+                return kAudioHardwareUnknownPropertyError;
+            }
+            *(UInt32 *)out = testOutputMute;
+            return noErr;
+        case kAudioDevicePropertyVolumeScalar:
+            if (deviceID != testOutputDevice || !testOutputAlive || !testOutputHasVolume ||
+                address->mElement != kAudioObjectPropertyElementMain) {
+                return kAudioHardwareUnknownPropertyError;
+            }
+            *(Float32 *)out = testOutputVolume;
+            return noErr;
         default:
             return kAudioHardwareUnknownPropertyError;
     }
 }
+
+static OSStatus test_get_property_size(AudioObjectPropertyAddress *address, UInt32 *outSize) {
+    if (address->mSelector == kAudioHardwarePropertyDevices) {
+        *outSize = (1 + testExtraDeviceCount) * sizeof(AudioDeviceID);
+        return noErr;
+    }
+    *outSize = sizeof(AudioBufferList);
+    return noErr;
+}
+
+static OSStatus test_set_property(AudioDeviceID deviceID,
+                                  const AudioObjectPropertyAddress *address,
+                                  UInt32 qualifierSize,
+                                  const void *qualifier,
+                                  UInt32 size,
+                                  const void *data) {
+    (void)qualifierSize; (void)qualifier;
+    if (address->mSelector == kAudioDevicePropertyMute) {
+        if (deviceID != testOutputDevice || !testOutputAlive || !testOutputHasMute ||
+            address->mElement != kAudioObjectPropertyElementMain || size != sizeof(UInt32)) {
+            return kAudioHardwareUnknownPropertyError;
+        }
+        testOutputMute = *(const UInt32 *)data;
+        testOutputMuteSetCalls++;
+        return noErr;
+    }
+    if (address->mSelector == kAudioDevicePropertyVolumeScalar) {
+        if (deviceID != testOutputDevice || !testOutputAlive || !testOutputHasVolume ||
+            address->mElement != kAudioObjectPropertyElementMain || size != sizeof(Float32)) {
+            return kAudioHardwareUnknownPropertyError;
+        }
+        testOutputVolume = *(const Float32 *)data;
+        testOutputVolumeSetCalls++;
+        return noErr;
+    }
+    return kAudioHardwareUnknownPropertyError;
+}
+
+static OSStatus test_unit_set_property(AudioUnit unit, AudioUnitPropertyID property,
+                                       AudioUnitScope scope, AudioUnitElement element,
+                                       const void *data, UInt32 size) {
+    (void)unit; (void)scope; (void)element;
+    if (property == kAudioOutputUnitProperty_CurrentDevice && data != NULL && size == sizeof(AudioDeviceID)) {
+        testUnitDevice = *(const AudioDeviceID *)data;
+    }
+    return noErr;
+}
+
+BOOL tf_setting_prefer_builtin_mic(void) { return testPreferBuiltinMic; }
+BOOL tf_setting_turn_off_mic_when_not_dictating(void) { return testTurnOffMic; }
+TFOtherAudioAction tf_setting_other_audio_action(void) { return testOtherAudioAction; }
 
 static void reset_hardware(void) {
     testDefaultDevice = testDevice;
     testUnitDevice = testDevice;
     testDeviceAlive = 1;
     testFailAllStarts = NO;
+    testDeviceTransport = kAudioDeviceTransportTypeBuiltIn;
+    testExtraDeviceCount = 0;
+    testDefaultOutputDevice = testOutputDevice;
+    testOutputAlive = 1;
+    testOutputHasMute = 1;
+    testOutputHasVolume = 1;
+    testOutputMute = 0;
+    testOutputVolume = 0.8f;
+    testOutputMuteSetCalls = 0;
+    testOutputVolumeSetCalls = 0;
+    testPreferBuiltinMic = YES;
+    testTurnOffMic = YES;
+    testOtherAudioAction = TFOtherAudioActionDoNothing;
 }
 
 // Exercise the real capture and notification handlers without accessing a microphone.
 #define AVAudioEngine TestEngine
 #define AVAudioInputNode TestInput
 #define AudioObjectHasProperty(...) YES
-#define AudioObjectGetPropertyData(id, address, size, qualifier, outSize, out) test_get_property(address, out)
-#define AudioObjectGetPropertyDataSize(id, address, size, qualifier, out) (*(out) = sizeof(AudioBufferList), noErr)
+#define AudioObjectGetPropertyData(id, address, qsize, qualifier, outSize, out) test_get_property(id, address, qsize, qualifier, outSize, out)
+#define AudioObjectGetPropertyDataSize(id, address, qsize, qualifier, out) test_get_property_size(address, out)
+#define AudioObjectSetPropertyData(id, address, qsize, qualifier, size, data) test_set_property(id, address, qsize, qualifier, size, data)
 #define AudioObjectAddPropertyListenerBlock(...) noErr
 #define AudioObjectRemovePropertyListenerBlock(...) noErr
-#define AudioUnitSetProperty(...) noErr
+#define AudioUnitSetProperty(unit, property, scope, element, data, size) test_unit_set_property(unit, property, scope, element, data, size)
 #define AudioUnitGetProperty(unit, property, scope, element, out, size) (*(AudioDeviceID *)(out) = testUnitDevice, noErr)
 #define TF_AUDIO_NO_FRAMES_TIMEOUT_SECONDS 0.4
 #import "../native/audio.m"
@@ -139,6 +373,337 @@ static void deliver_silence(TestInput *input) {
 
 static void pump_run_loop(NSTimeInterval seconds) {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static void test_prefer_builtin_mic_routing(void) {
+    NSError *err = nil;
+    TFAudioCapture *capture = [TFAudioCapture new];
+    TFAudioEnded ended = ^(NSError * _Nullable e) { (void)e; };
+
+    // Default Bluetooth with a built-in input available routes to the built-in mic.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Bluetooth default with built-in available must start.");
+    check(testUnitDevice == 43 && capture.session->_boundDeviceID == 43,
+          @"Prefer built-in mic must route Bluetooth System Default to the built-in input.");
+    [capture cancel];
+
+    // Bluetooth LE defaults also route to the built-in input.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetoothLE;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Bluetooth LE default with built-in available must start.");
+    check(testUnitDevice == 43 && capture.session->_boundDeviceID == 43,
+          @"Prefer built-in mic must route Bluetooth LE System Default to the built-in input.");
+    [capture cancel];
+
+    // No built-in input with channels falls back to the default device.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 0, 1, 0);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Bluetooth default without built-in input must fall back to default.");
+    check(testUnitDevice == testDevice && capture.session->_boundDeviceID == testDevice,
+          @"Missing built-in input channels must fall back to the default microphone.");
+    [capture cancel];
+
+    // Hidden built-in input is ignored.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 1);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Bluetooth default with only hidden built-in input must start.");
+    check(testUnitDevice == testDevice && capture.session->_boundDeviceID == testDevice,
+          @"Hidden built-in input must not be selected.");
+    [capture cancel];
+
+    // Turning the preference off keeps the Bluetooth default.
+    reset_hardware();
+    testPreferBuiltinMic = NO;
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Prefer built-in OFF must start on the default microphone.");
+    check(testUnitDevice == testDevice && capture.session->_boundDeviceID == testDevice,
+          @"Prefer built-in OFF must keep the Bluetooth default microphone.");
+    [capture cancel];
+
+    // Explicit UID is always honored, even for a Bluetooth device while built-in exists.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:testDeviceUIDString ended:ended error:&err],
+          @"Explicit Bluetooth UID must start when built-in exists.");
+    check(testUnitDevice == testDevice && capture.session->_boundDeviceID == testDevice,
+          @"Explicit microphone UID must always be honored.");
+    [capture cancel];
+
+    // Non-Bluetooth default is used even if another built-in device exists.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBuiltIn;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:@"" ended:ended error:&err],
+          @"Built-in default must start.");
+    check(testUnitDevice == testDevice && capture.session->_boundDeviceID == testDevice,
+          @"Built-in default must not be replaced by another built-in device.");
+    [capture cancel];
+
+    // Explicit built-in UID works while the default is Bluetooth.
+    reset_hardware();
+    testDeviceTransport = kAudioDeviceTransportTypeBluetooth;
+    test_add_extra_device(43, "built-in-43", kAudioDeviceTransportTypeBuiltIn, 1, 1, 0);
+    check([capture startWithDeviceUID:@"built-in-43" ended:ended error:&err],
+          @"Explicit built-in UID must start.");
+    check(testUnitDevice == 43 && capture.session->_boundDeviceID == 43,
+          @"Explicit built-in microphone UID must bind that device.");
+    [capture cancel];
+    reset_hardware();
+}
+
+static void test_warm_idle_lifecycle(void) {
+    reset_hardware();
+    testTurnOffMic = NO;
+    NSError *startError = nil;
+    __block NSError *callbackError = nil;
+    __block NSUInteger completions = 0;
+    TFAudioEnded ended = ^(NSError * _Nullable e) {
+        callbackError = e;
+        completions++;
+    };
+
+    TFAudioCapture *first = [TFAudioCapture new];
+    check([first startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Warm lifecycle fixture must start.");
+    TestEngine *engine = latestEngine;
+    check(engine.isRunning && engine.starts == 1, @"Initial warm capture must start the engine once.");
+    deliver_audio(engine.inputNode);
+    deliver_audio(engine.inputNode);
+    NSData *firstPCM = [first stop];
+    check(firstPCM.length >= 3000 * sizeof(float), @"Warm capture must return recorded audio.");
+    check(engine.isRunning && engine.inputNode.tap != nil && engine.starts == 1 && first.session == nil,
+          @"Stopping with turn-off-mic OFF must keep the engine and tap warm.");
+
+    // Idle frames are discarded and the zero-frame watchdog must not run while idle.
+    deliver_audio(engine.inputNode);
+    deliver_audio(engine.inputNode);
+    pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+    check(completions == 0 && engine.isRunning && engine.starts == 1,
+          @"Idle frames must be discarded and the watchdog must not fire while idle.");
+
+    // Warm start reuses the engine, resets state, and excludes idle frames.
+    TFAudioCapture *second = [TFAudioCapture new];
+    check([second startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Warm start must succeed.");
+    check(latestEngine == engine && engine.starts == 1,
+          @"Warm start must reuse the existing engine without restarting it.");
+    deliver_audio(engine.inputNode);
+    NSData *secondPCM = [second stop];
+    check(secondPCM.length >= 1000 * sizeof(float) && secondPCM.length <= 2000 * sizeof(float),
+          @"Warm recording must reset the buffer and discard idle frames.");
+    check(engine.isRunning && engine.inputNode.tap != nil && engine.starts == 1,
+          @"Warm stop must keep the engine ready again.");
+
+    // Cancel keeps the engine warm and discards later frames.
+    TFAudioCapture *third = [TFAudioCapture new];
+    check([third startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Warm restart after stop must succeed.");
+    check(engine.starts == 1, @"Warm restart after stop must not restart the engine.");
+    [third cancel];
+    check(engine.isRunning && engine.inputNode.tap != nil && completions == 0,
+          @"Cancel with turn-off-mic OFF must keep the engine warm.");
+    deliver_audio(engine.inputNode);
+    pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+    check(completions == 0 && engine.isRunning,
+          @"Cancelled warm session must discard idle frames without firing the watchdog.");
+
+    // Watchdog runs only while actively recording.
+    TFAudioCapture *fourth = [TFAudioCapture new];
+    check([fourth startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Warm restart after cancel must succeed.");
+    check(engine.starts == 1, @"Warm restart after cancel must not restart the engine.");
+    pump_run_loop(kTFAudioNoFramesTimeoutSeconds + 0.25);
+    check(completions == 1 && callbackError.code == TFAudioErrorNoFrames &&
+          !engine.isRunning && engine.inputNode.tap == nil,
+          @"Zero-frame watchdog must fire only while actively recording and tear down the engine.");
+
+    // Route/configuration change while idle: same device/format restarts the warm engine.
+    reset_hardware();
+    testTurnOffMic = NO;
+    completions = 0;
+    callbackError = nil;
+    TFAudioCapture *warmA = [TFAudioCapture new];
+    check([warmA startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Idle route fixture must start.");
+    engine = latestEngine;
+    [warmA cancel];
+    check(engine.isRunning && engine.inputNode.tap != nil, @"Idle route fixture must be warm.");
+    NSUInteger startsBefore = engine.starts;
+    engine.running = NO;
+    configuration_changed(engine);
+    check(completions == 0 && engine.isRunning && engine.starts == startsBefore + 1 &&
+          engine.inputNode.tap != nil,
+          @"Same-route configuration change while idle must restart the warm engine cleanly.");
+
+    // Incompatible format while idle degrades cleanly; next capture starts fresh.
+    engine.inputNode.format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:1];
+    configuration_changed(engine);
+    check(completions == 0 && !engine.isRunning && engine.inputNode.tap == nil,
+          @"Incompatible format while idle must tear down the warm engine without erroring a capture.");
+    TFAudioCapture *freshCapture = [TFAudioCapture new];
+    check([freshCapture startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Capture after degraded warm engine must start fresh.");
+    TestEngine *freshEngine = latestEngine;
+    check(freshEngine != engine && freshEngine.isRunning && freshEngine.starts == 1,
+          @"Capture after degraded warm engine must create a fresh engine.");
+    [freshCapture cancel];
+    check(freshEngine.isRunning && freshEngine.inputNode.tap != nil,
+          @"Fresh capture must become warm after cancel.");
+    testDefaultDevice = testDevice + 3;
+    configuration_changed(freshEngine);
+    check(completions == 0 && !freshEngine.isRunning && freshEngine.inputNode.tap == nil,
+          @"Default input change while idle must degrade the warm engine cleanly.");
+
+    // Turning the preference ON releases the warm engine and tap.
+    reset_hardware();
+    testTurnOffMic = NO;
+    TFAudioCapture *warmB = [TFAudioCapture new];
+    check([warmB startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Pref-release fixture must start.");
+    engine = latestEngine;
+    [warmB cancel];
+    check(engine.isRunning && engine.inputNode.tap != nil, @"Pref-release fixture must be warm.");
+    testTurnOffMic = YES;
+    tf_audio_preferences_changed();
+    check(!engine.isRunning && engine.inputNode.tap == nil,
+          @"Turning Turn off mic when not dictating ON must release the warm engine and mic.");
+
+    // Shutdown releases the warm engine as well (quit path).
+    reset_hardware();
+    testTurnOffMic = NO;
+    TFAudioCapture *warmC = [TFAudioCapture new];
+    check([warmC startWithDeviceUID:@"" ended:ended error:&startError],
+          @"Shutdown fixture must start.");
+    engine = latestEngine;
+    [warmC cancel];
+    check(engine.isRunning && engine.inputNode.tap != nil, @"Shutdown fixture must be warm.");
+    tf_audio_shutdown();
+    check(!engine.isRunning && engine.inputNode.tap == nil,
+          @"tf_audio_shutdown must release the warm engine and mic.");
+    testTurnOffMic = YES;
+    tf_audio_shutdown();
+    reset_hardware();
+}
+
+static void test_other_audio_actions(void) {
+    // Do Nothing leaves output untouched.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionDoNothing;
+    testOutputMute = 0;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    check(testOutputMute == 0 && fabsf(testOutputVolume - 0.8f) < 0.0001f &&
+          testOutputMuteSetCalls == 0 && testOutputVolumeSetCalls == 0,
+          @"Do Nothing must not change output mute or volume.");
+    tf_audio_other_audio_end();
+    check(testOutputMuteSetCalls == 0 && testOutputVolumeSetCalls == 0,
+          @"Do Nothing end must not touch output properties.");
+
+    // Mute and restore an unmuted output device.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionMute;
+    testOutputMute = 0;
+    tf_audio_other_audio_begin();
+    check(testOutputMute == 1 && testOutputMuteSetCalls == 1 &&
+          fabsf(testOutputVolume - 0.8f) < 0.0001f && testOutputVolumeSetCalls == 0,
+          @"Mute must mute the default output device during dictation.");
+    tf_audio_other_audio_end();
+    check(testOutputMute == 0 && testOutputMuteSetCalls == 2,
+          @"Mute end must restore the previous unmuted state.");
+
+    // Restore a previously muted output device.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionMute;
+    testOutputMute = 1;
+    tf_audio_other_audio_begin();
+    check(testOutputMute == 1, @"Mute must keep an already-muted device muted.");
+    testOutputMute = 0;
+    tf_audio_other_audio_end();
+    check(testOutputMute == 1, @"Mute end must restore the previous muted state.");
+
+    // Unavailable output device or unsupported property is left untouched.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionMute;
+    testDefaultOutputDevice = kAudioObjectUnknown;
+    tf_audio_other_audio_begin();
+    tf_audio_other_audio_end();
+    check(testOutputMute == 0 && testOutputMuteSetCalls == 0,
+          @"Mute must not clobber when no output device is available.");
+
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionMute;
+    testOutputHasMute = 0;
+    tf_audio_other_audio_begin();
+    tf_audio_other_audio_end();
+    check(testOutputMute == 0 && testOutputMuteSetCalls == 0,
+          @"Mute must not clobber when the output device has no mute property.");
+
+    // Lower Volume lowers to 20% and restores.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionLowerVolume;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    check(fabsf(testOutputVolume - 0.16f) < 0.001f && testOutputVolumeSetCalls == 1 &&
+          testOutputMuteSetCalls == 0,
+          @"Lower Volume must lower the default output volume to 20%.");
+    tf_audio_other_audio_end();
+    check(fabsf(testOutputVolume - 0.8f) < 0.001f && testOutputVolumeSetCalls == 2,
+          @"Lower Volume end must restore the previous volume.");
+
+    // A user volume change during dictation is preserved instead of overwritten.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionLowerVolume;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    check(fabsf(testOutputVolume - 0.16f) < 0.001f, @"Lower Volume fixture must lower output.");
+    testOutputVolume = 0.55f;
+    tf_audio_other_audio_end();
+    check(fabsf(testOutputVolume - 0.55f) < 0.001f && testOutputVolumeSetCalls == 1,
+          @"Lower Volume restore must not overwrite a user volume change during recording.");
+
+    // Unsupported volume property or unavailable device is not clobbered.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionLowerVolume;
+    testOutputHasVolume = 0;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    tf_audio_other_audio_end();
+    check(fabsf(testOutputVolume - 0.8f) < 0.0001f && testOutputVolumeSetCalls == 0,
+          @"Lower Volume must not clobber when the output device has no volume property.");
+
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionLowerVolume;
+    testDefaultOutputDevice = kAudioObjectUnknown;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    tf_audio_other_audio_end();
+    check(fabsf(testOutputVolume - 0.8f) < 0.0001f && testOutputVolumeSetCalls == 0,
+          @"Lower Volume must not clobber when no output device is available.");
+
+    // Device disappearing before stop skips restore safely.
+    reset_hardware();
+    testOtherAudioAction = TFOtherAudioActionLowerVolume;
+    testOutputVolume = 0.8f;
+    tf_audio_other_audio_begin();
+    check(testOutputVolumeSetCalls == 1, @"Lower Volume fixture must lower output.");
+    testOutputAlive = 0;
+    tf_audio_other_audio_end();
+    check(testOutputVolumeSetCalls == 1 && fabsf(testOutputVolume - 0.16f) < 0.001f,
+          @"Lower Volume restore must skip an unavailable output device without crashing.");
+
+    reset_hardware();
 }
 
 int main(void) {
@@ -457,7 +1022,10 @@ int main(void) {
         check(completions == 0,
               @"Chunk capture must not emit a late capture error.");
 
-        puts("Audio configuration notification and zero-frame tests passed.");
+        test_prefer_builtin_mic_routing();
+        test_warm_idle_lifecycle();
+        test_other_audio_actions();
+        puts("Audio route, warm idle, and other-audio tests passed.");
     }
     return EXIT_SUCCESS;
 }
