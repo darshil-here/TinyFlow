@@ -758,16 +758,23 @@ static uint32_t tf_overlay_mode_for_state(uint32_t status,
                                           int mic_blocked) {
     (void)hold_owned;
     (void)fn_session_suppresses;
-    if (status == TF_STARTING || status == TF_RECORDING) {
-        return mic_blocked ? TF_OVERLAY_SUPPRESSED : TF_OVERLAY_FN_BUBBLE;
+    switch (status) {
+        case TF_STARTING:
+        case TF_RECORDING:
+            return mic_blocked ? TF_OVERLAY_SUPPRESSED : TF_OVERLAY_FN_BUBBLE;
+        case TF_TRANSCRIBING:
+            return TF_OVERLAY_FN_BUBBLE;
+        case TF_DONE:
+            return gLastDeliveryCopyFallback ? TF_OVERLAY_STANDARD : TF_OVERLAY_FN_BUBBLE;
+        case TF_MICROPHONE_ERROR:
+        case TF_EMPTY:
+        case TF_RECOGNITION_ERROR:
+        case TF_HOTKEY_ERROR:
+            return TF_OVERLAY_STANDARD;
+        case TF_READY:
+        default:
+            return TF_OVERLAY_SUPPRESSED;
     }
-    if (status == TF_MICROPHONE_ERROR || status == TF_HOTKEY_ERROR) {
-        return TF_OVERLAY_STANDARD;
-    }
-    if (status == TF_DONE && gLastDeliveryCopyFallback) {
-        return TF_OVERLAY_STANDARD;
-    }
-    return TF_OVERLAY_SUPPRESSED;
 }
 
 static NSMenu *tf_build_menu(id _Nullable target, id<NSMenuDelegate> _Nullable delegate) {
@@ -844,11 +851,16 @@ static void tf_refresh_menu(void) {
                                                      gHoldOwnedCapture ? 1 : 0,
                                                      gFnSessionSuppressesOverlay ? 1 : 0,
                                                      micBlocked ? 1 : 0);
+    TFAudioLevelProvider levelProvider = NULL;
+    if (overlayMode == TF_OVERLAY_FN_BUBBLE &&
+        (gStatus == TF_STARTING || gStatus == TF_RECORDING)) {
+        levelProvider = tf_current_audio_level;
+    }
     tf_update_overlay_with_mode(gStatus,
                                 detail,
                                 button,
                                 overlayMode,
-                                (overlayMode == TF_OVERLAY_FN_BUBBLE) ? tf_current_audio_level : NULL);
+                                levelProvider);
 }
 
 BOOL tf_has_last_transcript(void) {
@@ -1902,9 +1914,77 @@ void tf_deliver_transcript(void) {
     }
 }
 
+typedef enum {
+    TFSoundCueNone = 0,
+    TFSoundCueStart,
+    TFSoundCueStop,
+    TFSoundCueCancel,
+    TFSoundCueError,
+} TFSoundCue;
+
+static TFSoundCue tf_sound_cue_for_transition(uint32_t previous_status, uint32_t next_status) {
+    if (previous_status == next_status) {
+        return TFSoundCueNone;
+    }
+    if (next_status == TF_STARTING &&
+        previous_status != TF_STARTING &&
+        previous_status != TF_RECORDING &&
+        previous_status != TF_TRANSCRIBING) {
+        return TFSoundCueStart;
+    }
+    if (next_status == TF_TRANSCRIBING &&
+        (previous_status == TF_STARTING || previous_status == TF_RECORDING)) {
+        return TFSoundCueStop;
+    }
+    if (next_status == TF_READY &&
+        (previous_status == TF_STARTING || previous_status == TF_RECORDING)) {
+        return TFSoundCueCancel;
+    }
+    if ((next_status == TF_MICROPHONE_ERROR ||
+         next_status == TF_EMPTY ||
+         next_status == TF_RECOGNITION_ERROR ||
+         next_status == TF_HOTKEY_ERROR) &&
+        previous_status != next_status) {
+        return TFSoundCueError;
+    }
+    return TFSoundCueNone;
+}
+
+static NSString * _Nullable tf_sound_name_for_cue(TFSoundCue cue) {
+    switch (cue) {
+        case TFSoundCueStart:  return @"Tink";
+        case TFSoundCueStop:   return @"Pop";
+        case TFSoundCueCancel: return @"Bottle";
+        case TFSoundCueError:  return @"Basso";
+        case TFSoundCueNone:
+        default:               return nil;
+    }
+}
+
+static void tf_play_sound_cue(TFSoundCue cue) {
+    if (cue == TFSoundCueNone) {
+        return;
+    }
+    if (!tf_setting_sound_effects()) {
+        return;
+    }
+    NSString *name = tf_sound_name_for_cue(cue);
+    if (name == nil) {
+        return;
+    }
+    NSSound *sound = [NSSound soundNamed:name];
+    if (sound == nil) {
+        return;
+    }
+    [sound stop];
+    [sound play];
+}
+
 void tf_show_status(uint32_t status) {
     @autoreleasepool {
+        uint32_t previous = gStatus;
         gStatus = status;
+        tf_play_sound_cue(tf_sound_cue_for_transition(previous, status));
         tf_sync_escape_hotkey_for_active((status == TF_STARTING || status == TF_RECORDING) ? YES : NO);
         tf_refresh_menu();
     }

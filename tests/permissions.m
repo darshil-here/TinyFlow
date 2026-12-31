@@ -379,6 +379,7 @@ static void test_defaults_independent_of_readiness(void) {
     check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()),
           "Optional toggle shortcut must default to unset.");
     check(tf_setting_auto_paste() == YES, "Auto-paste preference must default ON when unset and denied.");
+    check(tf_setting_sound_effects() == NO, "Sound effects preference must default OFF when unset.");
     check(tf_fn_access_ready() == NO, "Modifier readiness remains NO when denied.");
     check(tf_auto_paste_access_ready() == NO, "Auto-paste readiness remains NO when denied.");
 
@@ -464,6 +465,19 @@ static void test_explicit_saved_off_preserved(void) {
           "tf_set_pref_toggle_shortcut(none) must clear persisted combo.");
     check([d objectForKey:kTFPrefToggleShortcut] == nil,
           "Clearing toggle shortcut must remove the defaults key.");
+
+    [d setBool:YES forKey:@"com.tinyflow.soundEffects"];
+    check(tf_setting_sound_effects() == YES,
+          "Saved com.tinyflow.soundEffects=YES must persist ON.");
+    [d setBool:NO forKey:@"com.tinyflow.soundEffects"];
+    check(tf_setting_sound_effects() == NO,
+          "Saved com.tinyflow.soundEffects=NO must persist OFF.");
+    tf_set_pref_sound_effects(YES);
+    check(tf_setting_sound_effects() == YES && [d boolForKey:@"com.tinyflow.soundEffects"],
+          "tf_set_pref_sound_effects(YES) must persist ON under com.tinyflow.soundEffects.");
+    tf_set_pref_sound_effects(NO);
+    check(tf_setting_sound_effects() == NO,
+          "tf_set_pref_sound_effects(NO) must persist OFF.");
 }
 
 static void test_guided_setup_and_reentry(void) {
@@ -1431,6 +1445,52 @@ static void test_launch_at_login_and_duplicate_warning(void) {
           "Duplicate warning hides again when no other copies are running.");
 }
 
+static void test_sound_effects_setting_ui(void) {
+    reset_env();
+    tf_show_settings();
+    check(gSettings.soundEffectsSwitch != nil &&
+          [gSettings.soundEffectsSwitch isKindOfClass:[NSSwitch class]],
+          "Settings must expose a Sound effects NSSwitch.");
+    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOff &&
+          tf_setting_sound_effects() == NO,
+          "Sound effects switch must default OFF.");
+    check([[gSettings.soundEffectsSwitch accessibilityLabel] isEqualToString:@"Sound effects"] &&
+          gSettings.soundEffectsSwitch.toolTip.length > 0,
+          "Sound effects switch must expose an accessibility label and tooltip.");
+
+    NSMutableArray<NSString *> *allText = [NSMutableArray array];
+    collect_text_values(gSettings.dictationRoot, allText, YES);
+    NSString *joined = [allText componentsJoinedByString:@"\n"];
+    check([joined containsString:@"Sound effects"],
+          "Sound effects row must live in the Settings controls group.");
+
+    NSUInteger promptsBefore = gPromptAXCalls + gRequestFnCalls + gRequestMicCalls;
+    NSUInteger installsBefore = gInstallCalls;
+    gSettings.soundEffectsSwitch.state = NSControlStateValueOn;
+    [gSettings soundEffectsToggled:gSettings.soundEffectsSwitch];
+    check(tf_setting_sound_effects() == YES &&
+          [[TestDefaults standardUserDefaults] boolForKey:@"com.tinyflow.soundEffects"] &&
+          gSettings.soundEffectsSwitch.state == NSControlStateValueOn,
+          "Toggling Sound effects ON must persist and keep the switch ON.");
+    check(gPromptAXCalls + gRequestFnCalls + gRequestMicCalls == promptsBefore &&
+          gInstallCalls == installsBefore,
+          "Toggling Sound effects must not trigger permissions, downloads, or dictation.");
+
+    gSettings.soundEffectsSwitch.state = NSControlStateValueOff;
+    [gSettings soundEffectsToggled:gSettings.soundEffectsSwitch];
+    check(tf_setting_sound_effects() == NO &&
+          ![[TestDefaults standardUserDefaults] boolForKey:@"com.tinyflow.soundEffects"] &&
+          gSettings.soundEffectsSwitch.state == NSControlStateValueOff,
+          "Toggling Sound effects OFF must persist and keep the switch OFF.");
+
+    tf_set_pref_sound_effects(YES);
+    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOn,
+          "Programmatic sound preference change must sync the Settings switch ON.");
+    tf_set_pref_sound_effects(NO);
+    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOff,
+          "Programmatic sound preference change must sync the Settings switch OFF.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1451,6 +1511,7 @@ int main(void) {
         test_actions_finder_reveal_and_explicit_toggles();
         test_settings_redesign_states_menu_and_polling();
         test_launch_at_login_and_duplicate_warning();
+        test_sound_effects_setting_ui();
 
         puts("Permissions, guided setup, isolated practice, language picker, and Settings redesign tests passed.");
     }

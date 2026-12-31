@@ -46,6 +46,10 @@ static void (^gTestPendingMicHandler)(BOOL granted) = nil;
 static NSUInteger gTestPreloadCalls = 0;
 static NSString *gTestPreloadPath = nil;
 static dispatch_semaphore_t gTestPreloadGate = nil;
+static BOOL gTestSoundEffects = NO;
+static NSUInteger gTestSoundPlayCalls = 0;
+static NSUInteger gTestSoundStopCalls = 0;
+static NSString *gTestLastSoundName = nil;
 
 static NSUInteger gOverlayCallCount = 0;
 static uint32_t gLastOverlayStatus = TF_READY;
@@ -228,6 +232,7 @@ uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
+BOOL tf_setting_sound_effects(void) { return gTestSoundEffects; }
 void tf_show_settings(void) {}
 void tf_show_setup(void) { gShowSetupCalls++; }
 void tf_show_setup_if_needed(void) {}
@@ -350,6 +355,30 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
     return noErr;
 }
 
+@interface TestBubbleSound : NSObject {
+    NSString *_mockName;
+}
++ (nullable instancetype)soundNamed:(NSString *)name;
+- (BOOL)play;
+- (void)stop;
+@end
+
+@implementation TestBubbleSound
++ (nullable instancetype)soundNamed:(NSString *)name {
+    TestBubbleSound *s = [[TestBubbleSound alloc] init];
+    s->_mockName = [name copy];
+    return s;
+}
+- (BOOL)play {
+    gTestSoundPlayCalls++;
+    gTestLastSoundName = [_mockName copy];
+    return YES;
+}
+- (void)stop {
+    gTestSoundStopCalls++;
+}
+@end
+
 #define InstallEventHandler test_install_event_handler
 #define RemoveEventHandler test_remove_event_handler
 #define RegisterEventHotKey test_register_event_hotkey
@@ -358,6 +387,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 #define AVCaptureDevice TestBubbleCaptureDevice
 #define NSPasteboard TestBubblePasteboard
 #define NSWorkspace TestBubbleAppWorkspace
+#define NSSound TestBubbleSound
 #define CGPreflightPostEventAccess() false
 #define AXIsProcessTrusted() false
 #pragma clang diagnostic push
@@ -370,6 +400,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 #undef RegisterEventHotKey
 #undef RemoveEventHandler
 #undef InstallEventHandler
+#undef NSSound
 #undef NSWorkspace
 #undef NSPasteboard
 #undef AVCaptureDevice
@@ -455,6 +486,10 @@ static void reset_state(void) {
     gTestStopCalls = 0;
     gTestCancelCalls = 0;
     gTestEndedHandler = nil;
+    gTestSoundEffects = NO;
+    gTestSoundPlayCalls = 0;
+    gTestSoundStopCalls = 0;
+    gTestLastSoundName = nil;
     gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     gToggleItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
     gCopyLastItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
@@ -473,31 +508,35 @@ static void test_mode_selection_matrix(void) {
           "Fn hold starting with mic blocked must suppress bubble flicker.");
     check(tf_overlay_mode_for_state(TF_STARTING, 0, 0, 1) == TF_OVERLAY_SUPPRESSED,
           "Toggle starting with mic blocked must suppress bubble flicker.");
-    check(tf_overlay_mode_for_state(TF_TRANSCRIBING, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
-          "Fn release transcribing must suppress old generic overlay.");
+    check(tf_overlay_mode_for_state(TF_TRANSCRIBING, 0, 1, 0) == TF_OVERLAY_FN_BUBBLE,
+          "Fn release transcribing must keep the compact bubble visible while recognition runs.");
+    check(tf_overlay_mode_for_state(TF_TRANSCRIBING, 0, 0, 0) == TF_OVERLAY_FN_BUBBLE,
+          "Mouse / Ctrl-Shift-Space transcribing must keep the compact bubble visible.");
     gLastDeliveryCopyFallback = NO;
-    check(tf_overlay_mode_for_state(TF_DONE, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
-          "Successful Fn completion TF_DONE must suppress old generic overlay.");
+    check(tf_overlay_mode_for_state(TF_DONE, 0, 1, 0) == TF_OVERLAY_FN_BUBBLE,
+          "Successful Fn completion TF_DONE must show the compact done checkmark.");
+    check(tf_overlay_mode_for_state(TF_DONE, 0, 0, 0) == TF_OVERLAY_FN_BUBBLE,
+          "Successful mouse / toggle completion TF_DONE must show the compact done checkmark.");
     gLastDeliveryCopyFallback = YES;
     check(tf_overlay_mode_for_state(TF_DONE, 0, 1, 0) == TF_OVERLAY_STANDARD,
           "Copy-fallback Fn completion TF_DONE must show standard Copied overlay.");
+    check(tf_overlay_mode_for_state(TF_DONE, 0, 0, 0) == TF_OVERLAY_STANDARD,
+          "Copy-fallback mouse / toggle completion must show standard Copied overlay.");
     gLastDeliveryCopyFallback = NO;
-    check(tf_overlay_mode_for_state(TF_EMPTY, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
-          "Fn completion TF_EMPTY must suppress old generic overlay.");
-    check(tf_overlay_mode_for_state(TF_RECOGNITION_ERROR, 0, 1, 0) == TF_OVERLAY_SUPPRESSED,
-          "Fn completion TF_RECOGNITION_ERROR must suppress old generic overlay.");
-    check(tf_overlay_mode_for_state(TF_TRANSCRIBING, 0, 0, 0) == TF_OVERLAY_SUPPRESSED,
-          "Mouse / Ctrl-Shift-Space transcribing must suppress old generic overlay.");
-    check(tf_overlay_mode_for_state(TF_DONE, 0, 0, 0) == TF_OVERLAY_SUPPRESSED,
-          "Mouse / Ctrl-Shift-Space completion must suppress old generic overlay.");
-    check(tf_overlay_mode_for_state(TF_EMPTY, 0, 0, 0) == TF_OVERLAY_SUPPRESSED,
-          "Mouse / Ctrl-Shift-Space empty must suppress old generic overlay.");
-    check(tf_overlay_mode_for_state(TF_RECOGNITION_ERROR, 0, 0, 0) == TF_OVERLAY_SUPPRESSED,
-          "Mouse / Ctrl-Shift-Space recognition error must suppress old generic overlay.");
+    check(tf_overlay_mode_for_state(TF_EMPTY, 0, 1, 0) == TF_OVERLAY_STANDARD,
+          "Fn completion TF_EMPTY must visibly surface standard No Speech status.");
+    check(tf_overlay_mode_for_state(TF_EMPTY, 0, 0, 0) == TF_OVERLAY_STANDARD,
+          "Mouse / Ctrl-Shift-Space empty must visibly surface standard No Speech status.");
+    check(tf_overlay_mode_for_state(TF_RECOGNITION_ERROR, 0, 1, 0) == TF_OVERLAY_STANDARD,
+          "Fn completion TF_RECOGNITION_ERROR must visibly surface standard error status.");
+    check(tf_overlay_mode_for_state(TF_RECOGNITION_ERROR, 0, 0, 0) == TF_OVERLAY_STANDARD,
+          "Mouse / Ctrl-Shift-Space recognition error must visibly surface standard error status.");
     check(tf_overlay_mode_for_state(TF_MICROPHONE_ERROR, 0, 1, 0) == TF_OVERLAY_STANDARD,
           "Mic error must still surface standard error status.");
     check(tf_overlay_mode_for_state(TF_HOTKEY_ERROR, 0, 0, 0) == TF_OVERLAY_STANDARD,
           "Hotkey error must still surface standard error status.");
+    check(tf_overlay_mode_for_state(TF_READY, 0, 0, 0) == TF_OVERLAY_SUPPRESSED,
+          "Ready state must suppress overlays.");
 }
 
 static void test_accidental_tap_delay(void) {
@@ -524,12 +563,14 @@ static void test_hold_release_transcribe_deliver_and_suppress(void) {
           "Fn bubble level provider must report live TFAudioCapture level.");
     check(!gSawStandardOverlayDuringSession, "Standard overlay must not appear during Fn hold.");
 
-    /* Release Fn: bubble hides immediately, transcription & delivery proceed, no generic overlay. */
+    /* Release Fn: bubble stays visible in compact transcribing state while recognition runs. */
     tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
     check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
           "Fn release during recording must enter TF_TRANSCRIBING.");
-    check(gLastOverlayMode == TF_OVERLAY_SUPPRESSED,
-          "Fn release must suppress generic overlay immediately at TF_TRANSCRIBING.");
+    check(gLastOverlayMode == TF_OVERLAY_FN_BUBBLE && gLastOverlayStatus == TF_TRANSCRIBING,
+          "Fn release must keep the compact bubble visible in transcribing state.");
+    check(gLastOverlayLevelProvider == NULL,
+          "Transcribing bubble must not poll live audio level.");
 
     /* Simulate recognized transcript delivery (clipboard fallback since auto-paste pref=NO). */
     TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
@@ -563,8 +604,8 @@ static void test_hold_release_transcribe_deliver_and_suppress(void) {
     check(gLastOverlayLevelProvider != NULL,
           "Toggle recording bubble must wire live audio level provider.");
     tf_request_dictation_toggle();
-    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING && gLastOverlayMode == TF_OVERLAY_SUPPRESSED; }),
-          "Stopping Ctrl-Shift-Space / menu toggle must hide compact bubble immediately.");
+    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING && gLastOverlayMode == TF_OVERLAY_FN_BUBBLE; }),
+          "Stopping Ctrl-Shift-Space / menu toggle must keep compact transcribing bubble visible.");
     check(!gSawStandardOverlayDuringSession,
           "Transcribing after toggle stop must not show legacy standard overlay.");
     TFCaptureContext *ctx2 = [[TFCaptureContext alloc] init];
@@ -623,8 +664,9 @@ static void test_missing_model_blocks_dictation(void) {
     check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 1; }),
           "Menu/hotkey toggle without a speech model must show onboarding.");
     check(gState == TF_READY && gStartCaptureCalls == 0 && gLastOverlayStatus == TF_RECOGNITION_ERROR &&
+          gLastOverlayMode == TF_OVERLAY_STANDARD &&
           [gLastErrorDetail containsString:@"Download a speech model before dictating"],
-          "Missing model must block toggle capture and report a clear error.");
+          "Missing model must block toggle capture and surface a clear standard error.");
 
     tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
     check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 2; }),
@@ -829,6 +871,104 @@ static void test_empty_pcm_failure_recovery_and_async_cancel(void) {
           "Cancel after async failure recovery must return to Ready.");
 }
 
+static void test_sound_feedback_cues_and_dedupe(void) {
+    check(tf_sound_cue_for_transition(TF_READY, TF_STARTING) == TFSoundCueStart,
+          "Idle -> Starting must map to the start cue.");
+    check(tf_sound_cue_for_transition(TF_STARTING, TF_RECORDING) == TFSoundCueNone,
+          "Starting -> Recording must not replay a cue.");
+    check(tf_sound_cue_for_transition(TF_RECORDING, TF_TRANSCRIBING) == TFSoundCueStop,
+          "Recording -> Transcribing must map to stop/finish cue.");
+    check(tf_sound_cue_for_transition(TF_TRANSCRIBING, TF_DONE) == TFSoundCueNone,
+          "Transcribing -> Done must not double-play stop/finish cue.");
+    check(tf_sound_cue_for_transition(TF_STARTING, TF_READY) == TFSoundCueCancel &&
+          tf_sound_cue_for_transition(TF_RECORDING, TF_READY) == TFSoundCueCancel,
+          "Cancel/early release back to Ready must map to cancel cue.");
+    check(tf_sound_cue_for_transition(TF_STARTING, TF_MICROPHONE_ERROR) == TFSoundCueError &&
+          tf_sound_cue_for_transition(TF_TRANSCRIBING, TF_EMPTY) == TFSoundCueError &&
+          tf_sound_cue_for_transition(TF_TRANSCRIBING, TF_RECOGNITION_ERROR) == TFSoundCueError &&
+          tf_sound_cue_for_transition(TF_READY, TF_HOTKEY_ERROR) == TFSoundCueError,
+          "Error and empty outcomes must map to the error cue.");
+    check(tf_sound_cue_for_transition(TF_READY, TF_READY) == TFSoundCueNone &&
+          tf_sound_cue_for_transition(TF_MICROPHONE_ERROR, TF_MICROPHONE_ERROR) == TFSoundCueNone,
+          "Duplicate same-status transitions must not replay a cue.");
+    check([tf_sound_name_for_cue(TFSoundCueStart) isEqualToString:@"Tink"] &&
+          [tf_sound_name_for_cue(TFSoundCueStop) isEqualToString:@"Pop"] &&
+          [tf_sound_name_for_cue(TFSoundCueCancel) isEqualToString:@"Bottle"] &&
+          [tf_sound_name_for_cue(TFSoundCueError) isEqualToString:@"Basso"] &&
+          tf_sound_name_for_cue(TFSoundCueNone) == nil,
+          "Cue names must map deterministically to subtle system sounds.");
+
+    /* Default OFF: no sounds during a normal dictation cycle. */
+    reset_state();
+    check(gTestSoundEffects == NO, "Sound effects must default OFF in tests.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Sound-disabled setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
+          "Sound-disabled setup must reach transcribing.");
+    check(gTestSoundPlayCalls == 0,
+          "Disabled sound effects must not play any sound.");
+
+    /* Enabled: start and stop/finish cues, deduped on repeated refreshes. */
+    reset_state();
+    gTestSoundEffects = YES;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Sound-enabled setup must reach recording.");
+    check(gTestSoundPlayCalls == 1 && [gTestLastSoundName isEqualToString:@"Tink"],
+          "Starting dictation must play the start cue once.");
+    tf_show_status(TF_RECORDING);
+    tf_refresh_menu();
+    tf_refresh_menu();
+    check(gTestSoundPlayCalls == 1,
+          "Duplicate status refreshes must not replay the start sound.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
+          "Sound-enabled setup must reach transcribing.");
+    check(gTestSoundPlayCalls == 2 && [gTestLastSoundName isEqualToString:@"Pop"],
+          "Stopping to transcribe must play the stop/finish cue once.");
+    TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
+    ctx.language = @"en";
+    ctx.pendingTranscript = @"Sound test";
+    gReadyDelivery = ctx;
+    gState = tf_dispatch(gState, TF_TRANSCRIPT_READY);
+    check(gState == TF_DONE && gTestSoundPlayCalls == 2,
+          "Finishing to Done must not double-play the stop/finish cue.");
+
+    /* Cancel cue (Esc) and error cue (mic failure). */
+    reset_state();
+    gTestSoundEffects = YES;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Cancel sound setup must reach recording.");
+    tf_perform_escape_cancel();
+    check(gState == TF_READY && gTestSoundPlayCalls == 2 &&
+          [gTestLastSoundName isEqualToString:@"Bottle"],
+          "Cancelling dictation must play the cancel cue once.");
+
+    reset_state();
+    gTestSoundEffects = YES;
+    gTestStartShouldSucceed = NO;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_MICROPHONE_ERROR; }),
+          "Error sound setup must reach microphone error.");
+    check(gTestSoundPlayCalls == 2 && [gTestLastSoundName isEqualToString:@"Basso"],
+          "Dictation failure must play the error cue once after start.");
+    tf_show_status(TF_MICROPHONE_ERROR);
+    tf_refresh_menu();
+    check(gTestSoundPlayCalls == 2,
+          "Duplicate error status refreshes must not replay the error sound.");
+
+    /* Non-dictation refreshes never play sounds. */
+    reset_state();
+    gTestSoundEffects = YES;
+    tf_show_status(TF_READY);
+    tf_refresh_menu();
+    check(gTestSoundPlayCalls == 0,
+          "Idle launch/menu/settings refreshes must not play sounds.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -840,6 +980,7 @@ int main(void) {
         test_escape_cancel_and_toggle_actions();
         test_preload_after_capture_start();
         test_empty_pcm_failure_recovery_and_async_cancel();
+        test_sound_feedback_cues_and_dedupe();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

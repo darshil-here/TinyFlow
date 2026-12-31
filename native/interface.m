@@ -22,6 +22,7 @@ static NSString * const kTFPrefDoubleTapEnabled             = @"com.tinyflow.dou
 static NSString * const kTFPrefToggleShortcut               = @"com.tinyflow.toggleShortcut";
 static NSString * const kTFPrefAutoPaste                    = @"com.tinyflow.autoPaste";
 static NSString * const kTFPrefLaunchAtLogin                = @"com.tinyflow.launchAtLogin";
+static NSString * const kTFPrefSoundEffects                 = @"com.tinyflow.soundEffects";
 static NSString * const kTFPrefSetupCompleted               = @"com.tinyflow.setupCompleted";
 
 static NSString * const kTFTabDictation       = @"dictation";
@@ -305,6 +306,7 @@ static void tf_set_pref_double_tap(BOOL enabled);
 static void tf_set_pref_toggle_shortcut(TinyFlowToggleShortcut shortcut);
 static void tf_set_pref_auto_paste(BOOL enabled);
 static void tf_set_pref_launch_at_login(BOOL enabled);
+static void tf_set_pref_sound_effects(BOOL enabled);
 static void tf_mark_setup_done(void);
 static void tf_sync_permissions(void);
 static void tf_sync_language_controls(BOOL reloadMenu);
@@ -827,6 +829,7 @@ static const CGFloat kTFBubbleMotionSlide = 4.0;
 static const NSTimeInterval kTFBubbleShowDuration = 0.16;
 static const NSTimeInterval kTFBubbleHideDuration = 0.09;
 static const NSTimeInterval kTFBubbleTickInterval = 0.025;
+static const NSTimeInterval kTFBubbleDoneDwell = 1.2;
 static const NSInteger kTFWaveformBarCount = 9;
 
 typedef struct {
@@ -936,6 +939,45 @@ static float tf_speech_visual_gain(float level) {
     return powf(c, 0.72f);
 }
 
+typedef NS_ENUM(NSInteger, TFFnBubbleState) {
+    TFFnBubbleStateHidden = 0,
+    TFFnBubbleStateListening,
+    TFFnBubbleStateTranscribing,
+    TFFnBubbleStateDone,
+};
+
+static TFFnBubbleState tf_bubble_state_for_status(uint32_t status) {
+    switch (status) {
+        case TF_STARTING:
+        case TF_RECORDING:
+            return TFFnBubbleStateListening;
+        case TF_TRANSCRIBING:
+            return TFFnBubbleStateTranscribing;
+        case TF_DONE:
+            return TFFnBubbleStateDone;
+        default:
+            return TFFnBubbleStateHidden;
+    }
+}
+
+static NSString *tf_bubble_panel_accessibility_label(TFFnBubbleState state) {
+    switch (state) {
+        case TFFnBubbleStateListening:    return @"TinyFlow listening";
+        case TFFnBubbleStateTranscribing: return @"TinyFlow transcribing";
+        case TFFnBubbleStateDone:         return @"TinyFlow done";
+        default:                          return @"TinyFlow dictation status";
+    }
+}
+
+static NSString *tf_bubble_announcement_text(TFFnBubbleState state) {
+    switch (state) {
+        case TFFnBubbleStateListening:    return @"Listening";
+        case TFFnBubbleStateTranscribing: return @"Transcribing";
+        case TFFnBubbleStateDone:         return @"Done";
+        default:                          return @"";
+    }
+}
+
 @interface TFFnScrimView : NSView
 @property (nonatomic, strong) NSColor *fillColor;
 @end
@@ -957,6 +999,7 @@ static float tf_speech_visual_gain(float level) {
 @property (nonatomic, assign) double phase;
 @property (nonatomic, assign) BOOL increaseContrast;
 @property (nonatomic, assign) BOOL reducedMotion;
+@property (nonatomic, assign) BOOL listeningAccent;
 - (void)resetToDots;
 - (void)updateWithLevel:(float)rawLevel dt:(double)dt;
 - (CGFloat)barHeightAtIndex:(NSUInteger)index;
@@ -1006,7 +1049,10 @@ static float tf_speech_visual_gain(float level) {
     [CATransaction setDisableActions:YES];
     CGFloat baseAlpha = self.increaseContrast ? 0.68 : 0.42;
     CGFloat activeAlpha = MIN(1.0, baseAlpha + (self.increaseContrast ? 0.32 : 0.54) * (CGFloat)gained);
-    CGColorRef color = [NSColor colorWithCalibratedWhite:0.95 alpha:activeAlpha].CGColor;
+    NSColor *barColor = self.listeningAccent
+        ? [NSColor colorWithCalibratedRed:1.0 green:0.62 blue:0.58 alpha:activeAlpha]
+        : [NSColor colorWithCalibratedWhite:0.95 alpha:activeAlpha];
+    CGColorRef color = barColor.CGColor;
     for (NSInteger i = 0; i < kTFWaveformBarCount; i++) {
         float wave = self.reducedMotion
             ? 1.0f
@@ -1054,6 +1100,114 @@ static float tf_speech_visual_gain(float level) {
 
 @end
 
+@interface TFFnBubbleGlyphView : NSView
+@property (nonatomic, strong) CAShapeLayer *spinner;
+@property (nonatomic, strong) NSImageView *icon;
+@property (nonatomic, assign) TFFnBubbleState state;
+@property (nonatomic, assign) BOOL increaseContrast;
+@property (nonatomic, assign) BOOL reducedMotion;
+@property (nonatomic, assign) BOOL applied;
+- (void)stopAnimations;
+- (void)updateForState:(TFFnBubbleState)state
+         reducedMotion:(BOOL)rm
+      increaseContrast:(BOOL)ic;
+@end
+
+@implementation TFFnBubbleGlyphView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self == nil) return nil;
+    self.wantsLayer = YES;
+    _state = TFFnBubbleStateHidden;
+    _spinner = [CAShapeLayer layer];
+    _spinner.fillColor = [NSColor clearColor].CGColor;
+    _spinner.strokeColor = [NSColor systemBlueColor].CGColor;
+    _spinner.lineWidth = 2.0;
+    _spinner.lineCap = kCALineCapRound;
+    _spinner.strokeStart = 0.08;
+    _spinner.strokeEnd = 0.78;
+    _spinner.hidden = YES;
+    [self.layer addSublayer:_spinner];
+
+    _icon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    _icon.translatesAutoresizingMaskIntoConstraints = NO;
+    _icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _icon.hidden = YES;
+    [self addSubview:_icon];
+    [NSLayoutConstraint activateConstraints:@[
+        [_icon.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_icon.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_icon.widthAnchor constraintEqualToConstant:16.0],
+        [_icon.heightAnchor constraintEqualToConstant:16.0],
+    ]];
+    return self;
+}
+
+- (void)layout {
+    [super layout];
+    CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+    self.spinner.frame = CGRectMake((w - 15.0) * 0.5, (h - 15.0) * 0.5, 15.0, 15.0);
+    CGPathRef p = CGPathCreateWithEllipseInRect(CGRectInset(self.spinner.bounds, 1.0, 1.0), NULL);
+    self.spinner.path = p;
+    CGPathRelease(p);
+}
+
+- (void)stopAnimations {
+    [self.spinner removeAllAnimations];
+    self.spinner.transform = CATransform3DIdentity;
+}
+
+- (void)updateForState:(TFFnBubbleState)state
+         reducedMotion:(BOOL)rm
+      increaseContrast:(BOOL)ic {
+    if (self.applied && self.state == state &&
+        self.reducedMotion == rm && self.increaseContrast == ic) {
+        return;
+    }
+    self.applied = YES;
+    self.state = state;
+    self.reducedMotion = rm;
+    self.increaseContrast = ic;
+    [self stopAnimations];
+
+    BOOL showSpinner = (state == TFFnBubbleStateTranscribing && !rm);
+    BOOL showIcon = (state == TFFnBubbleStateDone) ||
+                    (state == TFFnBubbleStateTranscribing && rm);
+    self.spinner.hidden = !showSpinner;
+    self.icon.hidden = !showIcon;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (state == TFFnBubbleStateTranscribing) {
+        self.spinner.strokeColor = [NSColor systemBlueColor].CGColor;
+        self.spinner.lineWidth = ic ? 2.4 : 2.0;
+        if (showIcon) {
+            self.icon.image = tf_symbol(@"ellipsis.circle.fill", 16.0, NSFontWeightSemibold, @"Transcribing");
+            self.icon.contentTintColor = [NSColor systemBlueColor];
+        }
+    } else if (state == TFFnBubbleStateDone) {
+        self.icon.image = tf_symbol(@"checkmark.circle.fill", 16.0, NSFontWeightSemibold, @"Done");
+        self.icon.contentTintColor = [NSColor systemGreenColor];
+    } else {
+        self.icon.image = nil;
+    }
+    [CATransaction commit];
+    [self setNeedsLayout:YES];
+
+    if (showSpinner) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        a.fromValue = @(0.0);
+        a.toValue = @(-M_PI * 2.0);
+        a.duration = 0.85;
+        a.repeatCount = HUGE_VALF;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [self.spinner addAnimation:a forKey:@"tf.spin"];
+    }
+}
+
+@end
+
 @interface TFFnBubbleController : NSObject
 @property (nonatomic, strong) TFOverlayPanel *panel;
 @property (nonatomic, strong) NSView *shadowHost;
@@ -1063,17 +1217,22 @@ static float tf_speech_visual_gain(float level) {
 @property (nonatomic, strong) NSVisualEffectView *blur;
 @property (nonatomic, strong) TFFnScrimView *scrim;
 @property (nonatomic, strong) TFFnWaveformView *waveform;
+@property (nonatomic, strong) TFFnBubbleGlyphView *glyph;
 @property (nonatomic, strong, nullable) NSTimer *levelTimer;
+@property (nonatomic, strong, nullable) NSTimer *doneTimer;
 @property (nonatomic, assign) TFAudioLevelProvider _Nullable levelProvider;
 @property (nonatomic, weak, nullable) NSStatusBarButton *anchor;
 @property (nonatomic, assign) TFFnBubblePlacement lastPlacement;
+@property (nonatomic, assign) TFFnBubbleState bubbleState;
+@property (nonatomic, copy) NSString *lastAnnouncement;
 @property (nonatomic, assign) BOOL active;
 @property (nonatomic, assign) BOOL pollingAudio;
+@property (nonatomic, assign) BOOL doneCompleted;
 @property (nonatomic, assign) uint64_t seq;
 @property (nonatomic, strong, nullable) id axObserver;
-- (void)showListening:(BOOL)listening
-               anchor:(NSStatusBarButton * _Nullable)anchor
-        levelProvider:(TFAudioLevelProvider _Nullable)provider;
+- (void)showStatus:(uint32_t)status
+            anchor:(NSStatusBarButton * _Nullable)anchor
+     levelProvider:(TFAudioLevelProvider _Nullable)provider;
 - (void)hidePromptly;
 - (void)hideImmediately;
 - (void)sampleLevelTick;
@@ -1089,6 +1248,8 @@ static float tf_speech_visual_gain(float level) {
     NSRect panelFrame = NSMakeRect(0.0, 0.0,
                                    kTFBubbleWidth + kTFBubbleShadowPad * 2.0,
                                    hostH + kTFBubbleShadowPad * 2.0);
+    _bubbleState = TFFnBubbleStateHidden;
+    _lastAnnouncement = @"";
     _panel = [[TFOverlayPanel alloc] initWithContentRect:panelFrame
                                                styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                  backing:NSBackingStoreBuffered
@@ -1105,7 +1266,7 @@ static float tf_speech_visual_gain(float level) {
     _panel.hidesOnDeactivate = NO;
     _panel.animationBehavior = NSWindowAnimationBehaviorNone;
     [_panel setAccessibilityRole:NSAccessibilityPopoverRole];
-    [_panel setAccessibilityLabel:@"TinyFlow listening"];
+    [_panel setAccessibilityLabel:@"TinyFlow dictation status"];
 
     NSView *container = [[NSView alloc] initWithFrame:panelFrame];
     container.wantsLayer = YES;
@@ -1144,6 +1305,9 @@ static float tf_speech_visual_gain(float level) {
     _waveform = [[TFFnWaveformView alloc] initWithFrame:NSMakeRect(0.0, 0.0, kTFBubbleWidth, kTFBubbleHeight)];
     [_surface addSubview:_waveform];
 
+    _glyph = [[TFFnBubbleGlyphView alloc] initWithFrame:NSMakeRect(0.0, 0.0, kTFBubbleWidth, kTFBubbleHeight)];
+    [_surface addSubview:_glyph];
+
     _borderLayer = [CAShapeLayer layer];
     _borderLayer.fillColor = [NSColor clearColor].CGColor;
     [_surface.layer addSublayer:_borderLayer];
@@ -1169,6 +1333,7 @@ static float tf_speech_visual_gain(float level) {
 
 - (void)dealloc {
     [self stopLevelTimer];
+    [self invalidateDoneTimer];
     if (_axObserver != nil) [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:_axObserver];
 }
 
@@ -1194,10 +1359,22 @@ static float tf_speech_visual_gain(float level) {
         ? [NSColor colorWithCalibratedWhite:0.10 alpha:1.0]
         : [NSColor colorWithCalibratedWhite:0.05 alpha:(ic ? 0.48 : 0.30)];
     self.borderLayer.lineWidth = ic ? 1.5 : 1.0;
-    self.borderLayer.strokeColor = [NSColor colorWithCalibratedWhite:1.0 alpha:(ic ? 0.48 : 0.16)].CGColor;
+    NSColor *accent = nil;
+    switch (self.bubbleState) {
+        case TFFnBubbleStateListening:    accent = [NSColor systemRedColor]; break;
+        case TFFnBubbleStateTranscribing: accent = [NSColor systemBlueColor]; break;
+        case TFFnBubbleStateDone:         accent = [NSColor systemGreenColor]; break;
+        default:                          accent = nil; break;
+    }
+    self.borderLayer.strokeColor = (accent != nil)
+        ? [accent colorWithAlphaComponent:(ic ? 0.85 : 0.42)].CGColor
+        : [NSColor colorWithCalibratedWhite:1.0 alpha:(ic ? 0.48 : 0.16)].CGColor;
     self.waveform.increaseContrast = ic;
     self.waveform.reducedMotion = rm;
+    self.waveform.listeningAccent = (self.bubbleState == TFFnBubbleStateListening);
     [self.waveform applyBarLayout];
+    [self.glyph updateForState:self.bubbleState reducedMotion:rm increaseContrast:ic];
+    [self.panel setAccessibilityLabel:tf_bubble_panel_accessibility_label(self.bubbleState)];
 }
 
 - (void)positionForAnchor:(NSStatusBarButton * _Nullable)anchor {
@@ -1280,25 +1457,107 @@ static float tf_speech_visual_gain(float level) {
     [self.waveform updateWithLevel:level dt:kTFBubbleTickInterval];
 }
 
-- (void)showListening:(BOOL)listening
-               anchor:(NSStatusBarButton * _Nullable)anchor
-        levelProvider:(TFAudioLevelProvider _Nullable)provider {
+- (void)invalidateDoneTimer {
+    if (self.doneTimer != nil) {
+        [self.doneTimer invalidate];
+        self.doneTimer = nil;
+    }
+}
+
+- (void)scheduleDoneHide {
+    [self invalidateDoneTimer];
+    __weak TFFnBubbleController *weakSelf = self;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:kTFBubbleDoneDwell
+                                            repeats:NO
+                                              block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        TFFnBubbleController *s = weakSelf;
+        if (s == nil) return;
+        if (!s.active || s.bubbleState != TFFnBubbleStateDone) return;
+        s.doneTimer = nil;
+        s.doneCompleted = YES;
+        [s hidePromptly];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    self.doneTimer = timer;
+}
+
+- (void)announceStateIfNeeded:(TFFnBubbleState)state {
+    NSString *msg = tf_bubble_announcement_text(state);
+    if (msg.length == 0) return;
+    if ([self.lastAnnouncement isEqualToString:msg]) return;
+    self.lastAnnouncement = msg;
+    NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification, @{
+        NSAccessibilityAnnouncementKey: msg,
+        NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh),
+    });
+}
+
+- (void)showStatus:(uint32_t)status
+            anchor:(NSStatusBarButton * _Nullable)anchor
+     levelProvider:(TFAudioLevelProvider _Nullable)provider {
+    TFFnBubbleState newState = tf_bubble_state_for_status(status);
+    if (newState == TFFnBubbleStateHidden) {
+        [self hidePromptly];
+        return;
+    }
+    if (status == TF_DONE && self.doneCompleted) {
+        return;
+    }
+    if (status != TF_DONE) {
+        self.doneCompleted = NO;
+    }
+
+    BOOL listening = (newState == TFFnBubbleStateListening);
+    BOOL sameVisibleState = (self.active && self.panel.isVisible && self.bubbleState == newState);
+    if (sameVisibleState) {
+        if (anchor != nil) self.anchor = anchor;
+        self.pollingAudio = listening && (status == TF_RECORDING);
+        self.levelProvider = listening ? provider : NULL;
+        if (listening && self.pollingAudio) {
+            [self startLevelTimerIfNeeded];
+        } else if (listening) {
+            [self stopLevelTimer];
+            [self.waveform resetToDots];
+        } else {
+            [self stopLevelTimer];
+        }
+        [self applyAccessibility];
+        [self positionForAnchor:(anchor != nil) ? anchor : self.anchor];
+        BOOL rm = [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+        if (rm && (self.panel.alphaValue < 1.0 ||
+                   !CATransform3DIsIdentity(self.shadowHost.layer.transform))) {
+            [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
+            self.shadowHost.layer.transform = CATransform3DIdentity;
+            self.panel.alphaValue = 1.0;
+        }
+        return;
+    }
+
     uint64_t seq = ++self.seq;
+    [self invalidateDoneTimer];
     BOOL wasActive = self.active;
     self.active = YES;
-    self.pollingAudio = listening;
-    self.levelProvider = provider;
+    self.bubbleState = newState;
+    self.pollingAudio = listening && (status == TF_RECORDING);
+    self.levelProvider = listening ? provider : NULL;
     if (anchor != nil) self.anchor = anchor;
+
+    self.waveform.hidden = !listening;
+    if (listening) {
+        [self.waveform resetToDots];
+        if (self.pollingAudio) {
+            [self startLevelTimerIfNeeded];
+        } else {
+            [self stopLevelTimer];
+        }
+    } else {
+        [self stopLevelTimer];
+        [self.waveform resetToDots];
+    }
 
     [self applyAccessibility];
     [self positionForAnchor:(anchor != nil) ? anchor : self.anchor];
-
-    if (!listening) {
-        [self stopLevelTimer];
-        [self.waveform resetToDots];
-    } else {
-        [self startLevelTimerIfNeeded];
-    }
 
     BOOL rm = [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
     CGPoint pivot = self.lastPlacement.pivot;
@@ -1337,18 +1596,20 @@ static float tf_speech_visual_gain(float level) {
                 self.panel.animator.alphaValue = 1.0;
             } completionHandler:nil];
         }
-        if (!wasHiding) {
-            NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification, @{
-                NSAccessibilityAnnouncementKey: @"Listening",
-                NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh),
-            });
+        [self announceStateIfNeeded:newState];
+    } else {
+        if (self.panel.alphaValue < 1.0 || !CATransform3DIsIdentity(self.shadowHost.layer.transform)) {
+            if (seq == self.seq) {
+                [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
+                self.shadowHost.layer.transform = CATransform3DIdentity;
+                self.panel.alphaValue = 1.0;
+            }
         }
-    } else if (self.panel.alphaValue < 1.0 || !CATransform3DIsIdentity(self.shadowHost.layer.transform)) {
-        if (seq == self.seq) {
-            [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
-            self.shadowHost.layer.transform = CATransform3DIdentity;
-            self.panel.alphaValue = 1.0;
-        }
+        [self announceStateIfNeeded:newState];
+    }
+
+    if (newState == TFFnBubbleStateDone) {
+        [self scheduleDoneHide];
     }
 }
 
@@ -1357,10 +1618,15 @@ static float tf_speech_visual_gain(float level) {
     self.active = NO;
     self.pollingAudio = NO;
     self.levelProvider = NULL;
+    self.bubbleState = TFFnBubbleStateHidden;
+    self.lastAnnouncement = @"";
+    self.doneCompleted = NO;
     [self stopLevelTimer];
+    [self invalidateDoneTimer];
     [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
     self.shadowHost.layer.transform = CATransform3DIdentity;
     [self.waveform resetToDots];
+    [self applyAccessibility];
     if (self.panel.isVisible) {
         [self.panel orderOut:nil];
     }
@@ -1370,13 +1636,18 @@ static float tf_speech_visual_gain(float level) {
 - (void)hidePromptly {
     if (!self.active && !self.panel.isVisible) {
         [self stopLevelTimer];
+        [self invalidateDoneTimer];
         return;
     }
     uint64_t seq = ++self.seq;
     self.active = NO;
     self.pollingAudio = NO;
     self.levelProvider = NULL;
+    self.bubbleState = TFFnBubbleStateHidden;
+    self.lastAnnouncement = @"";
     [self stopLevelTimer];
+    [self invalidateDoneTimer];
+    [self applyAccessibility];
 
     if (!self.panel.isVisible || [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion) {
         [self.shadowHost.layer removeAnimationForKey:@"tf.bubble.scale"];
@@ -1822,6 +2093,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 @property (nonatomic, strong) NSPopUpButton *dictationKeyPopup;
 @property (nonatomic, strong) NSSwitch *doubleTapSwitch;
 @property (nonatomic, strong) NSSwitch *autoPasteSwitch;
+@property (nonatomic, strong) NSSwitch *soundEffectsSwitch;
 @property (nonatomic, strong) NSSwitch *launchAtLoginSwitch;
 @property (nonatomic, strong) NSStackView *shortcutKeycaps;
 @property (nonatomic, strong) NSButton *toggleShortcutRecordButton;
@@ -1876,6 +2148,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)finishToggleShortcutRecordingWithFeedback:(NSString *)feedback color:(NSColor *)color;
 - (void)dictationKeyChanged:(NSPopUpButton *)sender;
 - (void)doubleTapToggled:(NSSwitch *)sender;
+- (void)soundEffectsToggled:(NSSwitch *)sender;
 - (void)toggleShortcutRecordClicked:(id _Nullable)sender;
 - (void)toggleShortcutClearClicked:(id _Nullable)sender;
 - (BOOL)handleToggleShortcutKeyCode:(int32_t)keycode carbonModifiers:(uint32_t)modifiers;
@@ -2115,6 +2388,13 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     _autoPasteSwitch.toolTip = @"Paste transcripts into the active field.";
     [_autoPasteSwitch setAccessibilityLabel:@"Auto-paste into active app"];
 
+    _soundEffectsSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+    _soundEffectsSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    _soundEffectsSwitch.target = self;
+    _soundEffectsSwitch.action = @selector(soundEffectsToggled:);
+    _soundEffectsSwitch.toolTip = @"Play subtle sounds when dictation starts, stops, cancels, or fails.";
+    [_soundEffectsSwitch setAccessibilityLabel:@"Sound effects"];
+
     _launchAtLoginSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
     _launchAtLoginSwitch.translatesAutoresizingMaskIntoConstraints = NO;
     _launchAtLoginSwitch.target = self;
@@ -2152,6 +2432,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         tf_settings_row(tf_label(@"Double-tap to toggle", rowFont, [NSColor labelColor]), _doubleTapSwitch, 34.0),
         tf_settings_row(tf_label(@"Toggle shortcut", rowFont, [NSColor labelColor]), shortcutTrailing, 34.0),
         tf_settings_row(tf_label(@"Auto-paste", rowFont, [NSColor labelColor]), _autoPasteSwitch, 34.0),
+        tf_settings_row(tf_label(@"Sound effects", rowFont, [NSColor labelColor]), _soundEffectsSwitch, 34.0),
         tf_settings_row(tf_label(@"Launch at Login", rowFont, [NSColor labelColor]), _launchAtLoginSwitch, 34.0),
     ]);
 
@@ -2322,6 +2603,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         self.toggleShortcutRecordButton,
         self.toggleShortcutClearButton,
         self.autoPasteSwitch,
+        self.soundEffectsSwitch,
         self.launchAtLoginSwitch,
         self.permissionsFixButton,
         self.permissionsDisclosureButton,
@@ -2449,6 +2731,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     self.dictationKeyPopup.toolTip = self.dictationKeyPopup.titleOfSelectedItem;
     self.lastCopyButton.enabled = tf_has_last_transcript();
     self.doubleTapSwitch.state = tf_setting_double_tap_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    self.soundEffectsSwitch.state = tf_setting_sound_effects() ? NSControlStateValueOn : NSControlStateValueOff;
     [self updateToggleShortcutDisplay];
     if (!self.recordingToggleShortcut) {
         NSString *err = tf_toggle_shortcut_error_message();
@@ -2865,6 +3148,11 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)doubleTapToggled:(NSSwitch *)sender {
     BOOL on = (sender.state == NSControlStateValueOn);
     tf_set_pref_double_tap(on);
+}
+
+- (void)soundEffectsToggled:(NSSwitch *)sender {
+    BOOL on = (sender.state == NSControlStateValueOn);
+    tf_set_pref_sound_effects(on);
 }
 
 - (void)toggleShortcutRecordClicked:(id _Nullable)sender {
@@ -3692,6 +3980,11 @@ static void tf_set_pref_launch_at_login(BOOL enabled) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefLaunchAtLogin];
 }
 
+static void tf_set_pref_sound_effects(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefSoundEffects];
+    tf_sync_windows();
+}
+
 NSString *tf_setting_language(void) {
     return tf_model_canonical_language([[NSUserDefaults standardUserDefaults] stringForKey:kTFPrefLanguage]);
 }
@@ -3736,6 +4029,11 @@ BOOL tf_setting_auto_paste(void) {
 
 BOOL tf_setting_launch_at_login(void) {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefLaunchAtLogin];
+    return (stored != nil) ? [stored boolValue] : NO;
+}
+
+BOOL tf_setting_sound_effects(void) {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefSoundEffects];
     return (stored != nil) ? [stored boolValue] : NO;
 }
 
@@ -3814,11 +4112,12 @@ void tf_update_overlay_with_mode(uint32_t status,
     @autoreleasepool {
         gLastStatus = status;
         gLastDetail = (detail != nil) ? detail : @"";
-        if (mode == TF_OVERLAY_FN_BUBBLE) {
+        BOOL copyFallbackDone = (status == TF_DONE && [gLastDetail hasPrefix:kTFCopyFallbackPrefix]);
+        if (mode == TF_OVERLAY_FN_BUBBLE && !copyFallbackDone) {
             if (gOverlay != nil) [gOverlay hideImmediately];
             if (gFnBubble == nil) gFnBubble = [[TFFnBubbleController alloc] init];
-            [gFnBubble showListening:(status == TF_RECORDING) anchor:anchor levelProvider:level_provider];
-        } else if (mode == TF_OVERLAY_SUPPRESSED) {
+            [gFnBubble showStatus:status anchor:anchor levelProvider:level_provider];
+        } else if (mode == TF_OVERLAY_SUPPRESSED && !copyFallbackDone) {
             if (gOverlay != nil) [gOverlay hideImmediately];
             if (gFnBubble != nil) [gFnBubble hidePromptly];
         } else {

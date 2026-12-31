@@ -303,6 +303,7 @@ uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
+BOOL tf_setting_sound_effects(void) { return NO; }
 void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}
@@ -639,9 +640,9 @@ static void test_same_focus_authorized_paste_and_restore(void) {
     assert_session_cmd_v_posted("Authorized same-focus delivery must post Cmd+V to kCGSessionEventTap with private source.");
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"hello world"],
           "Transcript must be written to pasteboard before posting Cmd+V.");
-    check(gTestLastOverlayMode == TF_OVERLAY_SUPPRESSED &&
+    check(gTestLastOverlayMode == TF_OVERLAY_FN_BUBBLE && gTestLastOverlayStatus == TF_DONE &&
           ![gTestLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
-          "Successful auto-paste TF_DONE must not show the Copied fallback overlay.");
+          "Successful auto-paste TF_DONE must use the compact done bubble, not the Copied fallback overlay.");
     check(!gLastDeliveryCopyFallback,
           "Successful auto-paste must not mark delivery as copy fallback.");
 

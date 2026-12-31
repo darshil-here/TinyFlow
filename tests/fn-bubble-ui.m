@@ -248,6 +248,10 @@ static void test_bubble_panel_properties_and_position(void) {
           "Bubble panel must work over full-screen apps.");
     check(!view_contains_text_field(panel.contentView),
           "Fn bubble must contain no text labels.");
+    check(gFnBubble.bubbleState == TFFnBubbleStateListening,
+          "Starting state must render the compact listening bubble state.");
+    check([[panel accessibilityLabel] isEqualToString:@"TinyFlow listening"],
+          "Listening bubble must expose its accessibility label.");
     check(gOverlay == nil || !gOverlay.panel.isVisible,
           "Generic overlay must stay hidden while Fn bubble is shown.");
 
@@ -426,10 +430,10 @@ static void test_rapid_hold_release_interruption(void) {
     check(gFnBubble.panel.isVisible && gFnBubble.active, "Initial hold must show bubble.");
     pump_runloop(0.04);
 
-    /* Release starts shrinking upward, then immediate re-hold interrupts it. */
-    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing…", nil,
+    /* Explicit hide starts shrinking upward, then immediate re-hold interrupts it. */
+    tf_update_overlay_with_mode(TF_READY, @"", nil,
                                 TF_OVERLAY_SUPPRESSED, NULL);
-    check(!gFnBubble.active && gFnBubble.levelTimer == nil, "Release must stop timer immediately.");
+    check(!gFnBubble.active && gFnBubble.levelTimer == nil, "Hide must stop timer immediately.");
     tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
                                 TF_OVERLAY_FN_BUBBLE, test_level_provider);
     check(gFnBubble.active && gFnBubble.panel.isVisible && gFnBubble.levelTimer != nil,
@@ -440,34 +444,127 @@ static void test_rapid_hold_release_interruption(void) {
     check(gFnBubble.active && gFnBubble.panel.isVisible,
           "Stale hide completion must not orderOut a reopened bubble.");
 
-    /* Final release hides cleanly. */
-    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing…", nil,
+    /* Final hide completes cleanly. */
+    tf_update_overlay_with_mode(TF_READY, @"", nil,
                                 TF_OVERLAY_SUPPRESSED, NULL);
     pump_runloop(0.22);
     check(!gFnBubble.panel.isVisible && gFnBubble.levelTimer == nil,
-          "Final release must hide bubble cleanly.");
+          "Final hide must complete cleanly.");
 }
 
-static void test_suppression_reduce_motion_and_standard_fallback(void) {
-    /* Reduce Motion: suppressed hides immediately and never pops generic overlay. */
+static void test_bubble_states_transcribing_done_and_errors(void) {
+    gTestReduceMotion = YES;
+    gTestReduceTransparency = NO;
+    gTestIncreaseContrast = NO;
+    gTestAudioLevel = 0.0f;
+
+    /* Starting -> Recording stays in Listening without a second show/announcement. */
+    tf_update_overlay_with_mode(TF_STARTING, @"Preparing microphone…", nil,
+                                TF_OVERLAY_FN_BUBBLE, test_level_provider);
+    check(gFnBubble.bubbleState == TFFnBubbleStateListening &&
+          !gFnBubble.waveform.hidden && gFnBubble.glyph.spinner.hidden &&
+          gFnBubble.glyph.icon.hidden,
+          "Starting must show the listening waveform with glyph hidden.");
+    check([[gFnBubble.panel accessibilityLabel] isEqualToString:@"TinyFlow listening"] &&
+          [gFnBubble.lastAnnouncement isEqualToString:@"Listening"],
+          "Starting must announce and label Listening.");
+    uint64_t listeningSeq = gFnBubble.seq;
+    gTestAudioLevel = 0.7f;
+    tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
+                                TF_OVERLAY_FN_BUBBLE, test_level_provider);
+    check(gFnBubble.bubbleState == TFFnBubbleStateListening &&
+          gFnBubble.seq == listeningSeq && gFnBubble.pollingAudio &&
+          gFnBubble.levelTimer != nil,
+          "Recording must reuse the listening bubble without flicker or restarting show.");
+    [gFnBubble sampleLevelTick];
+    check([gFnBubble.waveform barHeightAtIndex:4] > 8.0,
+          "Listening waveform must react to audio level.");
+
+    /* Transcribing stays compact and visible with blue glyph/spinner state. */
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.panel.isVisible && gFnBubble.active &&
+          gFnBubble.bubbleState == TFFnBubbleStateTranscribing,
+          "Transcribing must keep the compact bubble visible.");
+    check(gFnBubble.waveform.hidden && gFnBubble.levelTimer == nil &&
+          gFnBubble.pollingAudio == NO,
+          "Transcribing must hide waveform and stop audio polling.");
+    check(!gFnBubble.glyph.icon.hidden && gFnBubble.glyph.spinner.hidden,
+          "Reduce Motion transcribing must show a static blue glyph instead of a spinner.");
+    check([[gFnBubble.panel accessibilityLabel] isEqualToString:@"TinyFlow transcribing"] &&
+          [gFnBubble.lastAnnouncement isEqualToString:@"Transcribing"],
+          "Transcribing must announce and label Transcribing.");
+    uint64_t transcribingSeq = gFnBubble.seq;
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.seq == transcribingSeq &&
+          gFnBubble.bubbleState == TFFnBubbleStateTranscribing &&
+          gFnBubble.panel.isVisible,
+          "Duplicate transcribing refresh must not flicker or restart the bubble.");
+
+    /* Done shows a brief green checkmark for ~1.2s, then hides. */
+    tf_update_overlay_with_mode(TF_DONE, @"Sent ⌘V to TextEdit.", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.panel.isVisible && gFnBubble.bubbleState == TFFnBubbleStateDone,
+          "Done must show the compact success state.");
+    check(gFnBubble.waveform.hidden && !gFnBubble.glyph.icon.hidden &&
+          gFnBubble.glyph.spinner.hidden,
+          "Done must show the checkmark glyph.");
+    check([[gFnBubble.panel accessibilityLabel] isEqualToString:@"TinyFlow done"] &&
+          [gFnBubble.lastAnnouncement isEqualToString:@"Done"],
+          "Done must announce and label Done.");
+    pump_runloop(0.8);
+    check(gFnBubble.panel.isVisible,
+          "Done checkmark must remain visible before the ~1.2s dwell elapses.");
+    /* Duplicate done refresh while visible must not extend the dwell. */
+    tf_update_overlay_with_mode(TF_DONE, @"Sent ⌘V to TextEdit.", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    pump_runloop(0.55);
+    check(!gFnBubble.panel.isVisible && gFnBubble.bubbleState == TFFnBubbleStateHidden,
+          "Done checkmark must hide promptly after ~1.2s under Reduce Motion.");
+    /* A stale duplicate done refresh after dismissal must not replay the checkmark. */
+    tf_update_overlay_with_mode(TF_DONE, @"Sent ⌘V to TextEdit.", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(!gFnBubble.panel.isVisible,
+          "Duplicate done refresh after dismissal must not replay the checkmark.");
+
+    /* Copy fallback still wins over compact pill even if bubble mode is passed. */
+    tf_update_overlay_with_mode(TF_DONE, @"Copied — press ⌘V (auto-paste is off).", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gOverlay != nil && gOverlay.panel.isVisible &&
+          [gOverlay.titleLabel.stringValue isEqualToString:@"Copied"] &&
+          [gOverlay.detailLabel.stringValue isEqualToString:@"Press ⌘V (auto-paste is off)."],
+          "Copy fallback must show the standard Copied overlay even when bubble mode is requested.");
+    check(!gFnBubble.panel.isVisible,
+          "Copy fallback standard overlay must win over the compact bubble.");
+    tf_update_overlay(TF_READY, @"", nil);
+    [gOverlay hideImmediately];
+
+    /* Empty and recognition errors are surfaced through the standard overlay. */
+    tf_update_overlay_with_mode(TF_EMPTY, @"No speech detected.", nil,
+                                TF_OVERLAY_STANDARD, NULL);
+    check(gOverlay != nil && gOverlay.panel.isVisible &&
+          [gOverlay.titleLabel.stringValue isEqualToString:@"No Speech"],
+          "Empty outcome must surface the standard No Speech overlay.");
+    tf_update_overlay_with_mode(TF_RECOGNITION_ERROR, @"Recognition failed.", nil,
+                                TF_OVERLAY_STANDARD, NULL);
+    check(gOverlay.panel.isVisible &&
+          [gOverlay.titleLabel.stringValue isEqualToString:@"Recognition Error"],
+          "Recognition error must surface the standard error overlay.");
+    tf_update_overlay(TF_READY, @"", nil);
+    [gOverlay hideImmediately];
+
+    /* Suppressed mode hides immediately and never pops the generic overlay. */
     gTestReduceMotion = YES;
     tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
                                 TF_OVERLAY_SUPPRESSED, NULL);
-    check(!gFnBubble.panel.isVisible, "Release/suppressed must hide Fn bubble immediately under Reduce Motion.");
+    check(!gFnBubble.panel.isVisible, "Suppressed mode must hide the bubble immediately under Reduce Motion.");
     check(gOverlay == nil || !gOverlay.panel.isVisible,
-          "Generic overlay must not appear during suppressed Fn transcription.");
+          "Suppressed mode must not show the standard overlay.");
     check(gLastStatus == TF_TRANSCRIBING,
           "Menu/settings shared state must still receive TF_TRANSCRIBING.");
 
-    tf_update_overlay_with_mode(TF_DONE, @"Posted paste to TextEdit.", nil,
-                                TF_OVERLAY_SUPPRESSED, NULL);
-    check(!gFnBubble.panel.isVisible, "Fn bubble must remain hidden at TF_DONE.");
-    check(gOverlay == nil || !gOverlay.panel.isVisible,
-          "Generic overlay must not appear during suppressed Fn completion.");
-    check(gLastStatus == TF_DONE && [gLastDetail containsString:@"TextEdit"],
-          "Menu/settings shared state must still receive TF_DONE and detail.");
-
-    /* Normal motion: bubble shows and hides promptly on release. */
+    /* Normal motion: suppressed bubble shows and hides promptly; standard mode still works. */
     gTestReduceMotion = NO;
     gTestAudioLevel = 0.6f;
     tf_update_overlay_with_mode(TF_RECORDING, @"Listening…", nil,
@@ -475,13 +572,13 @@ static void test_suppression_reduce_motion_and_standard_fallback(void) {
     check(gFnBubble.panel.isVisible, "Fn bubble must be visible during normal-motion hold.");
     check(gFnBubble.levelTimer != nil, "Level timer must run while recording.");
 
-    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+    tf_update_overlay_with_mode(TF_READY, @"", nil,
                                 TF_OVERLAY_SUPPRESSED, NULL);
-    check(gFnBubble.levelTimer == nil, "Level timer must stop immediately on release.");
+    check(gFnBubble.levelTimer == nil, "Level timer must stop immediately on hide.");
     pump_runloop(0.22);
-    check(!gFnBubble.panel.isVisible, "Fn bubble must finish hiding promptly after release.");
+    check(!gFnBubble.panel.isVisible, "Fn bubble must finish hiding promptly.");
     check(gOverlay == nil || !gOverlay.panel.isVisible,
-          "Generic overlay must remain hidden after normal-motion Fn release.");
+          "Generic overlay must remain hidden after normal-motion Fn hide.");
 
     /* Standard mode (mouse / Ctrl-Shift-Space) keeps existing generic overlay working. */
     tf_update_overlay(TF_RECORDING, @"Press ⌃⇧Space or Stop to transcribe.", nil);
@@ -491,6 +588,61 @@ static void test_suppression_reduce_motion_and_standard_fallback(void) {
     tf_update_overlay(TF_READY, @"", nil);
     [gOverlay hideImmediately];
 }
+
+static void test_reduce_motion_contrast_transparency_and_dark_mode(void) {
+    /* Normal motion transcribing uses animated spinner (no Reduce Motion). */
+    gTestReduceMotion = NO;
+    gTestReduceTransparency = NO;
+    gTestIncreaseContrast = NO;
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(!gFnBubble.glyph.spinner.hidden && gFnBubble.glyph.icon.hidden,
+          "Normal-motion transcribing must show the spinner.");
+    check([gFnBubble.glyph.spinner animationForKey:@"tf.spin"] != nil,
+          "Normal-motion transcribing spinner must rotate.");
+    check(gFnBubble.blur.hidden == NO,
+          "Transparency allowed keeps the HUD blur material visible.");
+    check(gFnBubble.blur.appearance.name == NSAppearanceNameDarkAqua,
+          "Bubble must keep its dark HUD appearance in Dark Mode.");
+
+    /* Reduce Motion: no spinner animation, instant state swap. */
+    gTestReduceMotion = YES;
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.glyph.spinner.hidden && !gFnBubble.glyph.icon.hidden &&
+          [gFnBubble.glyph.spinner animationForKey:@"tf.spin"] == nil,
+          "Reduce Motion must replace the spinner with a static glyph and no animation.");
+    check(gFnBubble.panel.alphaValue == 1.0,
+          "Reduce Motion must use instant bubble transitions.");
+
+    /* Reduce Transparency + Increase Contrast. */
+    gTestReduceTransparency = YES;
+    gTestIncreaseContrast = YES;
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    check(gFnBubble.blur.hidden == YES,
+          "Reduce Transparency must hide the HUD blur material.");
+    check(gFnBubble.scrim.fillColor.alphaComponent >= 0.99,
+          "Reduce Transparency must use an opaque scrim.");
+    check(gFnBubble.borderLayer.lineWidth == 1.5,
+          "Increase Contrast must thicken the bubble border.");
+    check(gFnBubble.glyph.spinner.lineWidth == 2.4,
+          "Increase Contrast must strengthen the transcribing glyph.");
+    CGFloat highContrastAlpha = CGColorGetAlpha(gFnBubble.borderLayer.strokeColor);
+
+    gTestIncreaseContrast = NO;
+    tf_update_overlay_with_mode(TF_TRANSCRIBING, @"Transcribing locally…", nil,
+                                TF_OVERLAY_FN_BUBBLE, NULL);
+    CGFloat normalAlpha = CGColorGetAlpha(gFnBubble.borderLayer.strokeColor);
+    check(normalAlpha < highContrastAlpha,
+          "Increase Contrast must strengthen the state accent border.");
+
+    gTestReduceTransparency = NO;
+    gTestReduceMotion = YES;
+    tf_update_overlay(TF_READY, @"", nil);
+    [gFnBubble hideImmediately];
+}
+
 
 static void test_copy_fallback_overlay_and_dwell(void) {
     gTestReduceMotion = YES;
@@ -620,12 +772,13 @@ int main(int argc, const char *argv[]) {
         test_reverse_menu_bar_motion_math();
         test_waveform_dots_and_bars();
         test_rapid_hold_release_interruption();
+        test_bubble_states_transcribing_done_and_errors();
+        test_reduce_motion_contrast_transparency_and_dark_mode();
 
         if (argc >= 3 && strcmp(argv[1], "--snapshot") == 0) {
             save_bubble_snapshot([NSString stringWithUTF8String:argv[2]]);
         }
 
-        test_suppression_reduce_motion_and_standard_fallback();
         test_copy_fallback_overlay_and_dwell();
         puts("Fn bubble UI, waveform, Reduce Motion, and audio level tests passed.");
     }

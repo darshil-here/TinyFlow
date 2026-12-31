@@ -45,6 +45,7 @@ BOOL tf_setting_double_tap_enabled(void);
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void);
 BOOL tf_setting_auto_paste(void);
 BOOL tf_setting_launch_at_login(void);
+BOOL tf_setting_sound_effects(void);
 NSInteger tf_duplicate_instance_count(void);
 void tf_show_settings(void);
 void tf_show_setup(void);
