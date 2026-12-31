@@ -280,6 +280,191 @@ static void test_save_load_schema_and_search(void) {
           "Days must render relatively.");
 }
 
+static NSArray<NSString *> *history_ids(NSArray<TFHistoryEntry *> *entries) {
+    NSMutableArray<NSString *> *ids = [NSMutableArray arrayWithCapacity:entries.count];
+    for (TFHistoryEntry *entry in entries) {
+        [ids addObject:entry.entryId];
+    }
+    return ids;
+}
+
+static NSArray<NSString *> *reference_search_ids(NSString *query) {
+    NSArray<TFHistoryEntry *> *entries = tf_history_entries();
+    NSString *trimmed = [(query ?: @"") stringByTrimmingCharactersInSet:
+                         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return history_ids(entries);
+    NSArray<NSString *> *rawTerms = [trimmed componentsSeparatedByCharactersInSet:
+                                     [NSCharacterSet whitespaceCharacterSet]];
+    NSMutableArray<NSString *> *terms = [NSMutableArray array];
+    for (NSString *term in rawTerms) {
+        if (term.length > 0) [terms addObject:term];
+    }
+    NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch;
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (TFHistoryEntry *entry in entries) {
+        NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@",
+                              entry.text ?: @"",
+                              entry.appName ?: @"",
+                              entry.bundleIdentifier ?: @""];
+        BOOL matches = YES;
+        for (NSString *term in terms) {
+            if (term.length == 0) continue;
+            if ([haystack rangeOfString:term options:options].location == NSNotFound) {
+                matches = NO;
+                break;
+            }
+        }
+        if (matches) [ids addObject:entry.entryId];
+    }
+    return ids;
+}
+
+static void check_search_matches_reference(NSArray<NSString *> *queries, const char *context) {
+    for (NSString *query in queries) {
+        NSArray<NSString *> *actual = history_ids(tf_history_search(query));
+        NSArray<NSString *> *expected = reference_search_ids(query);
+        if (![actual isEqualToArray:expected]) {
+            fprintf(stderr, "FAIL: %s search mismatch for query '%s' (actual=%lu expected=%lu)\n",
+                    context, query.UTF8String,
+                    (unsigned long)actual.count, (unsigned long)expected.count);
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+static NSDictionary<NSString *, id> *custom_fixture_entry(NSString *entryId,
+                                                          NSString *text,
+                                                          NSString *appName,
+                                                          NSString *bundleIdentifier) {
+    NSMutableDictionary<NSString *, id> *entry = [NSMutableDictionary dictionary];
+    entry[@"id"] = entryId;
+    entry[@"createdAt"] = @([[NSDate date] timeIntervalSince1970]);
+    entry[@"text"] = text;
+    entry[@"language"] = @"en";
+    entry[@"durationMs"] = @1200;
+    if (appName != nil) entry[@"appName"] = appName;
+    if (bundleIdentifier != nil) entry[@"bundleIdentifier"] = bundleIdentifier;
+    return entry;
+}
+
+static void test_search_fast_path_matches_foundation(void) {
+    write_fixture(@[
+        custom_fixture_entry(@"ascii-1", @"Alpha Bravo needle-000001", @"NotesApp", @"com.example.notes"),
+        custom_fixture_entry(@"ascii-2", @"Plain lower-case TEXT with MixedCase and 12345", nil, nil),
+        custom_fixture_entry(@"unicode-1", @"Café résumé naïve ＡＢＣ 世界", @"Réunion", @"com.example.unicode"),
+        custom_fixture_entry(@"fullwidth-1", @"ＡＢＣ１２３", @"Ａｐｐ", @"com.example.fullwidth"),
+        custom_fixture_entry(@"nul-1", @"abc\0def", @"NullApp", @"com.example.nul"),
+    ], nil);
+    check_search_matches_reference(@[
+        @"alpha",
+        @"ALPHA bravo",
+        @"needle-000001",
+        @"notesapp",
+        @"com.example.notes",
+        @"zzzz-no-match",
+        @"",
+        @"   ",
+        @"MixedCase 12345",
+        @"needle-000001 notesapp",
+        @"alpha   bravo",
+        @"cafe",
+        @"résumé",
+        @"resume",
+        @"naive",
+        @"abc",
+        @"世界",
+        @"ＡＢＣ",
+        @"app",
+        @"zzzz 世界",
+        @"def",
+        @"abc def",
+    ], "mixed fixture");
+
+    // Purely ASCII fixture exercises the cached fast path, including first and
+    // subsequent different queries and large uncached entries.
+    NSMutableString *big = [NSMutableString stringWithCapacity:70000];
+    for (NSUInteger i = 0; i < 2700; i++) [big appendString:@"lorem ipsum dolor sit amet "];
+    [big appendString:@"HugeNeedle"];
+    write_fixture(@[
+        custom_fixture_entry(@"cache-1", @"OriginalToken", @"OldAppName", @"com.old.bundle"),
+        custom_fixture_entry(@"cache-2", big, @"BenchApp", @"com.example.bench"),
+    ], nil);
+    check_search_matches_reference(@[
+        @"originaltoken",
+        @"originaltoken oldappname",
+        @"com.old.bundle",
+        @"hugeneedle",
+        @"lorem ipsum",
+        @"zzzz-no-match",
+        @"originaltoken hugeneedle",
+    ], "ASCII fixture");
+}
+
+static void test_search_cache_invalidation_on_setters_and_reload(void) {
+    write_fixture(@[
+        custom_fixture_entry(@"cache-1", @"OriginalToken", @"OldAppName", @"com.old.bundle"),
+    ], nil);
+    check(tf_history_search(@"originaltoken").count == 1, "Initial search must populate the fast path.");
+    check(tf_history_search(@"oldappname").count == 1, "Search must match the initial app name.");
+    check(tf_history_search(@"com.old.bundle").count == 1, "Search must match the initial bundle id.");
+
+    TFHistoryEntry *entry = tf_history_entry(@"cache-1");
+    check(entry != nil, "Fixture entry must load.");
+    entry.text = @"ReplacementToken";
+    check(tf_history_search(@"originaltoken").count == 0,
+          "Changing text must invalidate the cached search haystack.");
+    check(tf_history_search(@"replacementtoken").count == 1,
+          "Search must see new text immediately after setter mutation.");
+
+    entry.appName = @"NewAppName";
+    check(tf_history_search(@"oldappname").count == 0,
+          "Changing appName must invalidate the cached search haystack.");
+    check(tf_history_search(@"newappname").count == 1,
+          "Search must see the new app name immediately.");
+
+    entry.bundleIdentifier = @"com.new.bundle";
+    check(tf_history_search(@"com.old.bundle").count == 0,
+          "Changing bundleIdentifier must invalidate the cached search haystack.");
+    check(tf_history_search(@"com.new.bundle").count == 1,
+          "Search must see the new bundle id immediately.");
+
+    entry.text = @"Café résumé";
+    check(tf_history_search(@"cafe").count == 1,
+          "Non-ASCII text must fall back to Foundation diacritic-insensitive search.");
+    check(tf_history_search(@"replacementtoken").count == 0,
+          "Non-ASCII replacement must not leave stale cached matches.");
+    entry.text = @"PlainASCIIAgain";
+    check(tf_history_search(@"cafe").count == 0,
+          "Changing back to ASCII must invalidate the non-ASCII fallback state.");
+    check(tf_history_search(@"plainasciiagain").count == 1,
+          "Search must work again after switching back to ASCII.");
+
+    entry.appName = nil;
+    check(tf_history_search(@"newappname").count == 0,
+          "Clearing appName must invalidate cached app name matches.");
+
+    NSMutableString *mutable = [NSMutableString stringWithString:@"MutableFirst"];
+    entry.text = mutable;
+    [mutable appendString:@"Second"];
+    check([entry.text isEqualToString:@"MutableFirst"],
+          "Public text setter must preserve copy semantics.");
+    check(tf_history_search(@"mutablefirst").count == 1 &&
+          tf_history_search(@"mutablesecond").count == 0,
+          "Public text setter must copy and refresh search state.");
+
+    // Reloading from disk must not reuse search state from the old entries.
+    write_fixture(@[
+        custom_fixture_entry(@"reload-1", @"ReloadedToken", nil, nil),
+    ], nil);
+    check(tf_history_search(@"mutablefirst").count == 0,
+          "Storage reload must discard cached search state from old entries.");
+    check(tf_history_search(@"reloadedtoken").count == 1,
+          "Search must find entries after storage reload.");
+    tf_history_clear_all();
+    check(tf_history_search(@"reloadedtoken").count == 0,
+          "Clear History must not leave cached search matches behind.");
+}
+
 static void test_recordings_keep_and_delete(void) {
     reset_env();
     tf_set_pref_history_keep_recordings(YES);
@@ -447,6 +632,9 @@ static void test_transcribe_again(void) {
     check(error == nil && updated != nil, "Transcribe Again must succeed with mocked ASR.");
     check([updated.text isEqualToString:@"Fresh transcript [clean]"],
           "Transcribe Again must apply the cleanup hook to new text.");
+    check(tf_history_search(@"fresh transcript").count == 1 &&
+          tf_history_search(@"old text").count == 0,
+          "Transcribe Again must refresh search state for replaced text.");
     check(progressMessages.count >= 1 && [progressMessages.firstObject containsString:@"Transcribing"],
           "Transcribe Again must report progress.");
     check(gTestAsrCalls == 1, "Transcribe Again must call tf_asr_transcribe_pcm once.");
@@ -556,6 +744,8 @@ int main(void) {
         }];
 
         test_save_load_schema_and_search();
+        test_search_fast_path_matches_foundation();
+        test_search_cache_invalidation_on_setters_and_reload();
         test_recordings_keep_and_delete();
         test_retention_prune_and_off();
         test_bounded_entries();
