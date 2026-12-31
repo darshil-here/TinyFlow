@@ -2,7 +2,7 @@
 
 # TinyFlow
 
-A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). **Hold Right Option (`⌥`)** to dictate, or **double-tap Right Option** to start and stop — speech is transcribed locally on your Mac with on-device speech models, and audio, transcripts, vocabulary, and optional app context never leave your device. Shortcuts are customizable in Settings.
+A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). **Hold Right Option (`⌥`)** to dictate, or **double-tap Right Option** to start and stop — speech is transcribed locally on your Mac with on-device speech models, and audio, transcripts, and optional app context never leave your device. Shortcuts and app preferences are customizable in Settings.
 
 Maintained by [@darshil-here](https://github.com/darshil-here).
 
@@ -15,7 +15,7 @@ Requires an **Apple Silicon Mac (`arm64`) running macOS 15 or later**.
    ```sh
    shasum -a 256 -c SHA256SUMS-<version>.txt
    ```
-3. Drag **TinyFlow.app** into **Applications** (or unzip the archive and move it there), then open it. TinyFlow runs in the menu bar with no Dock icon.
+3. Drag **TinyFlow.app** into **Applications** (or unzip the archive and move it there), then open it. TinyFlow shows a Dock icon by default and stays available in the menu bar; you can turn the Dock icon off in **Settings → Application**.
 
 ### First launch: allow the app
 
@@ -35,9 +35,11 @@ On first launch, **TinyFlow Setup** walks through six steps:
 5. **Set up Right Option** — hold to talk and double-tap to toggle (optional Input Monitoring permission).
 6. **Start using TinyFlow**.
 
-The model step cannot be skipped or continued until the selected model is installed. If you update from a version that bundled `en.bin`, TinyFlow migrates that model automatically on launch so you do not need to download it again. You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → Practice**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
+The model step cannot be skipped or continued until the selected model is installed. If you update from a version that bundled `en.bin`, TinyFlow migrates that model automatically on launch so you do not need to download it again. You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → General → Open Setup…**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
 
-Reopening the already-running app from Finder or Spotlight opens **TinyFlow Settings**; a normal launch stays in the menu bar without a Dock icon. In **Settings**, **Launch at Login** is off by default and uses macOS Login Items to launch TinyFlow when you log in (if macOS requires approval, TinyFlow shows inline guidance). If more than one TinyFlow copy is running with the same bundle ID, Settings shows a warning to quit duplicates so shortcuts and paste do not fire twice.
+Clicking the Dock icon or reopening the already-running app from Finder or Spotlight opens **TinyFlow Settings**. The menu bar icon is always available; the Dock icon is shown by default and can be turned off in **Settings → Application**. In **Settings**, **Launch at Login** is off by default and uses macOS Login Items to launch TinyFlow when you log in (if macOS requires approval, TinyFlow shows inline guidance). If more than one TinyFlow copy is running with the same bundle ID, Settings shows a warning to quit duplicates so shortcuts and paste do not fire twice.
+
+**TinyFlow Settings** uses a sidebar with search (`⌘K`) and grouped cards for only the features that exist: **General**, **Audio**, **History**, **Cleanup**, **Application**, and **Integrations**. Search matches setting rows across every page; selecting a result jumps to its page and highlights the row. The interface language is fixed to **English**.
 
 ## Use it
 
@@ -45,12 +47,11 @@ Reopening the already-running app from Finder or Spotlight opens **TinyFlow Sett
 - **Double-tap Right Option** to start dictation; double-tap again to stop and transcribe. A single accidental tap does nothing, and a second press held past the hold delay behaves as hold-to-talk.
 - **Press `Esc` while starting or recording** to cancel the capture and return to Ready without transcribing. `Esc` is only intercepted while TinyFlow is actively starting/recording; it works normally in other apps while idle.
 - **Customize shortcuts in Settings**:
-  - **Dictation key** — choose **Right Option** (default), **Left Option**, **Fn (Globe)**, **Right Command**, **Right Control**, **Right Shift**, or **Off**.
-  - **Double-tap to toggle** — default **on** for the configured dictation key. Turn it off to use hold-to-talk only.
+  - **Dictation shortcut** — choose the key family (**Option**, **Fn**, **Command**, **Control**, **Shift**, or **Off**), side (**Left**, **Right**, or **Either**), and activation mode (**Hold**, **Double-tap**, or **Hold or double-tap**). The default is **Option + Right + Hold or double-tap** (Right Option).
   - **Toggle shortcut** — optional global start/stop combo (for example `Control + Shift + Space`). It is **not set by default**. Recording a combo requires at least one of `⌃⌥⇧⌘` or a function key, so bare letters/space are never hijacked. Press `Esc` while recording to cancel. Uses a Carbon global hotkey and does **not** require Input Monitoring. If the combo is unavailable, TinyFlow reverts to the previous shortcut and shows inline feedback.
   - **Sound effects** — optional subtle system sounds for dictation start, stop/finish, cancel, and error. **Off by default**; when enabled, no sounds play on launch, model downloads, or Settings actions.
 - **Recording pill**: the compact menu-bar pill shows a waveform with a subtle red listening accent while starting/recording, a blue spinner while transcribing, and a brief green checkmark (~1.2s) on success. While recording, the pill also widens to show a live local transcript preview (committed words brighter, tentative words dimmer) and keeps the latest speech visible when the text is long. The final pasted transcript still comes from full-context recognition after you stop. Copy-fallback outcomes still use the standard **Copied / Press ⌘V** banner, and microphone, empty-speech, recognition, and shortcut errors surface visibly. With Reduce Motion enabled, spinners and slide animations are replaced by static, instant state changes.
-- **Menu bar icon**: click to access **Start / Stop Dictation**, **Copy Last Transcript**, **Personal Vocabulary…**, **Settings…** (`⌘,`), and **Quit TinyFlow** (`⌘Q`).
+- **Menu bar icon**: click to access **Start / Stop Dictation**, **Copy Last Transcript**, **Settings…** (`⌘,`), and **Quit TinyFlow** (`⌘Q`).
 
 Recordings stop automatically after **2 minutes**.
 
@@ -64,7 +65,7 @@ TinyFlow keeps each permission separate so you only grant what you use:
 | **Input Monitoring** | Detecting the configured dictation key (default **Right Option**) for hold-to-talk and double-tap (listen-only event tap) | Use the menu bar, an optional toggle shortcut, or set the dictation key to **Off** |
 | **Accessibility** | Auto-pasting via simulated `⌘V` and verifying the focused text field | Transcript stays on your clipboard for manual `⌘V` |
 
-New and existing installs default to **Right Option** as the dictation key with **double-tap on**, and **Auto-paste** on, independently of macOS grant state. Choosing **Off** for the dictation key disables the modifier tap and its Input Monitoring requirement. The optional toggle shortcut is unset by default and never requires Input Monitoring.
+New and existing installs default to **Option + Right + Hold or double-tap** (Right Option) as the dictation shortcut, with **Auto-paste** on, independently of macOS grant state. Choosing **Off** for the dictation shortcut disables the modifier tap and its Input Monitoring requirement. The optional toggle shortcut is unset by default and never requires Input Monitoring.
 
 ## Languages & local models
 
@@ -123,7 +124,6 @@ Source catalog: [`resources/TinyASR-languages.json`](resources/TinyASR-languages
 
 - **Optional sound feedback**: an off-by-default **Sound effects** switch in Settings plays subtle macOS system sounds for dictation start, stop/finish, cancel, and error without bundling audio assets or playing on unrelated app actions.
 - **Clipboard-first auto-paste**: TinyFlow writes every transcript to the clipboard first. It sends `⌘V` only when Auto-Paste is enabled, event-posting access is granted, the target app is still frontmost, the focused field has not changed (when Accessibility trust allows checking), and neither secure input nor a password field is active. Otherwise it keeps the transcript on the clipboard and shows a visible **Copied — press ⌘V** overlay with the reason (also shown in menu status and Settings). When macOS permits pasteboard access without prompting, TinyFlow snapshots and restores the previous clipboard afterward; if TinyFlow still owns the clipboard on quit, it restores it before exiting. Use **Copy Last Transcript** in the menu or the **Copy Last** button beside **Start Dictation** in Settings to copy the most recent transcript again.
-- **Personal Vocabulary**: store up to 200 local entries (per language or across all languages) as preferred term hints or exact text replacements. The **Review Corrections** tab lets you opt in to reviewing manual edits in memory (off by default).
 - **Coding & Agent Context** *(opt-in)*: biases TinyASR with local programming terms while a selected app is frontmost (**Antigravity**, **Antigravity IDE**, **Visual Studio Code**, **Zed**, **Ghostty**, or **Terminal**). No prompt submission, config writes, hooks, or audio sharing.
 - **Local audio & performance**: captures 16 kHz mono audio in memory using your chosen input device (saved by persistent UID), starts loading the selected model in the background as soon as recording begins so it is warm when you release, decodes on up to 4 Apple Silicon performance cores with 300 ms zero-padding (so short replies like “Yes.” or “No.” are kept without a minimum-length filter), and unloads the idle model after 3 minutes. If the microphone is disconnected, the Mac lid is closed, or the input device stalls, capture ends with a microphone error instead of waiting indefinitely.
 
@@ -200,7 +200,7 @@ dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.
 
 `--transcribe` uses the installed model for English in `~/Library/Application Support/TinyFlow/Models/` by default, or an explicit `--model <path>` file (for example the cached `.build/tinyasr/en.bin` test fixture). The app bundle includes `silero_vad.onnx` but no `en.bin`.
 
-`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 12 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `shortcuts.m`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, `models.m`, `asr-preload.m`, and `asr-stream.m`). Physical modifier holds, live Carbon shortcut conflicts, and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
+`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 14 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `shortcuts.m`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `settings-prefs.m`, `settings-shell.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, `models.m`, `asr-preload.m`, and `asr-stream.m`). Physical modifier holds, live Carbon shortcut conflicts, and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
 
 ### CI & releases
 
@@ -211,7 +211,7 @@ dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.
 ## Architecture
 
 - **Blood** ([`tinyflow.blood`](tinyflow.blood)): deterministic dictation state machine and FFI action ordering.
-- **Native C / Objective-C** ([`native/main.c`](native/main.c), `native/*.m`): macOS AppKit UI, audio capture, configurable listen-only modifier tap with hold/double-tap, optional Carbon toggle hotkey, temporary `Esc` cancel hotkey, Accessibility/pasteboard delivery, model downloads, vocabulary, and TinyASR bridge. Live preview uses TinyASR’s streaming session API on the serial recognition queue with the same cached model/VAD and idle-eviction rules as final transcription; capture chunks are copied off the audio thread, preview updates are throttled and generation-guarded, and the stream is finished/freed before the unchanged full-context `tf_asr_transcribe_pcm()` path runs on stop.
+- **Native C / Objective-C** ([`native/main.c`](native/main.c), `native/*.m`): macOS AppKit UI, audio capture, configurable listen-only modifier tap with hold/double-tap, optional Carbon toggle hotkey, temporary `Esc` cancel hotkey, Accessibility/pasteboard delivery, model downloads, the sidebar Settings window, and TinyASR bridge. Live preview uses TinyASR’s streaming session API on the serial recognition queue with the same cached model/VAD and idle-eviction rules as final transcription; capture chunks are copied off the audio thread, preview updates are throttled and generation-guarded, and the stream is finished/freed before the unchanged full-context `tf_asr_transcribe_pcm()` path runs on stop.
 
 ## Credits & license
 

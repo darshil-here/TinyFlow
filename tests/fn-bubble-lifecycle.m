@@ -333,13 +333,14 @@ void tf_update_overlay_with_mode(uint32_t status,
     if (mode == TF_OVERLAY_FN_BUBBLE) gSawFnBubbleDuringSession = YES;
     if (mode == TF_OVERLAY_STANDARD) gSawStandardOverlayDuringSession = YES;
 }
-void tf_show_vocabulary(void) {}
-NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
 NSView *tf_agent_settings_view(void) { return [NSView new]; }
-NSString *tf_vocabulary_context(NSString *language) { (void)language; return @""; }
-NSString *tf_vocabulary_apply(NSString *text, NSString *language) { (void)language; return text; }
-void tf_vocabulary_record_transcript(NSString *text, NSString *language) { (void)text; (void)language; }
 NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
+NSNotificationName const TFShowDockIconPreferenceDidChangeNotification = @"TFShowDockIconPreferenceDidChangeNotification";
+BOOL tf_setting_show_dock_icon(void) { return YES; }
+void tf_settings_migrate_preferences(void) {}
+NSApplicationActivationPolicy tf_activation_policy_for_dock_icon(BOOL showDockIcon) {
+    return showDockIcon ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+}
 
 void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; (void)s; }
 void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {

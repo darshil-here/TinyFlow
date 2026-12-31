@@ -337,13 +337,14 @@ void tf_update_overlay_with_mode(uint32_t status,
     gTestLastOverlayMode = mode;
     gTestLastOverlayDetail = detail ?: @"";
 }
-void tf_show_vocabulary(void) {}
-NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
 NSView *tf_agent_settings_view(void) { return [NSView new]; }
-NSString *tf_vocabulary_context(NSString *language) { (void)language; return @""; }
-NSString *tf_vocabulary_apply(NSString *text, NSString *language) { (void)language; return text; }
-void tf_vocabulary_record_transcript(NSString *text, NSString *language) { (void)text; (void)language; }
 NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
+NSNotificationName const TFShowDockIconPreferenceDidChangeNotification = @"TFShowDockIconPreferenceDidChangeNotification";
+BOOL tf_setting_show_dock_icon(void) { return YES; }
+void tf_settings_migrate_preferences(void) {}
+NSApplicationActivationPolicy tf_activation_policy_for_dock_icon(BOOL showDockIcon) {
+    return showDockIcon ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+}
 
 void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; (void)s; }
 void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {
@@ -1140,12 +1141,11 @@ static void test_menu_prompts_version_and_diagnostics(void) {
     NSArray<NSString *> *expectedTitles = @[
         @"Start Dictation",
         @"Copy Last Transcript",
-        @"Personal Vocabulary…",
         @"Settings…",
         @"Quit TinyFlow",
     ];
     check([titles isEqualToArray:expectedTitles],
-          "Open menu must expose only Start/Stop, Copy Last Transcript, Personal Vocabulary, Settings, and Quit TinyFlow.");
+          "Open menu must expose only Start/Stop, Copy Last Transcript, Settings, and Quit TinyFlow.");
 
     /* 2. Menu bar icon button stays steady with no glyph/dot/title/tint/completion tooltip across all states. */
     uint32_t allStates[] = {

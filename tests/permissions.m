@@ -65,6 +65,8 @@ static NSError *gTestLaunchAtLoginError = nil;
 static NSUInteger gTestLaunchAtLoginRegisterCalls = 0;
 static NSUInteger gTestLaunchAtLoginUnregisterCalls = 0;
 static NSString *gInstallCode = nil;
+static NSUInteger gTestApplyDockIconCalls = 0;
+static const NSInteger kTFPermissionPollMaxTicks = 20;
 static void (^gInstallProgress)(double) = nil;
 static void (^gInstallCompletion)(NSError *) = nil;
 
@@ -74,6 +76,7 @@ static void (^gInstallCompletion)(NSError *) = nil;
 - (void)reset;
 - (nullable id)objectForKey:(NSString *)key;
 - (nullable NSString *)stringForKey:(NSString *)key;
+- (nullable NSDictionary *)dictionaryForKey:(NSString *)key;
 - (BOOL)boolForKey:(NSString *)key;
 - (NSInteger)integerForKey:(NSString *)key;
 - (void)setObject:(nullable id)value forKey:(NSString *)key;
@@ -97,6 +100,10 @@ static TestDefaults *gTestDefaults = nil;
 - (nullable NSString *)stringForKey:(NSString *)key {
     id v = self.store[key];
     return [v isKindOfClass:[NSString class]] ? (NSString *)v : nil;
+}
+- (nullable NSDictionary *)dictionaryForKey:(NSString *)key {
+    id v = self.store[key];
+    return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
 }
 - (BOOL)boolForKey:(NSString *)key {
     id v = self.store[key];
@@ -177,6 +184,7 @@ static TestDefaults *gTestDefaults = nil;
 + (instancetype)sharedWorkspace;
 - (BOOL)openURL:(NSURL *)url;
 - (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs;
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier;
 - (NSNotificationCenter *)notificationCenter;
 @property (nonatomic, readonly) BOOL accessibilityDisplayShouldReduceTransparency;
 @property (nonatomic, readonly) BOOL accessibilityDisplayShouldIncreaseContrast;
@@ -197,6 +205,10 @@ static TestDefaults *gTestDefaults = nil;
 - (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs {
     gRevealCalls++;
     gLastRevealedURLs = [fileURLs copy];
+}
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier {
+    (void)bundleIdentifier;
+    return nil;
 }
 - (NSNotificationCenter *)notificationCenter {
     return [NSWorkspace sharedWorkspace].notificationCenter;
@@ -280,8 +292,7 @@ void tf_prompt_accessibility(void) { gPromptAXCalls++; }
 void tf_input_preferences_changed(void) { gInputPrefsChangedCalls++; }
 void tf_relaunch_app(void) { gRelaunchCalls++; }
 NSInteger tf_duplicate_instance_count(void) { return gTestDuplicateInstances; }
-NSView *tf_vocabulary_settings_view(void) { return [[NSView alloc] initWithFrame:NSZeroRect]; }
-NSView *tf_agent_settings_view(void) { return [[NSView alloc] initWithFrame:NSZeroRect]; }
+void tf_apply_dock_icon_preference(void) { gTestApplyDockIconCalls++; }
 
 /* Prevent headless test from popping windows or activating the app. */
 static void test_noop_make_key(id self, SEL _cmd, id sender) {
@@ -296,6 +307,16 @@ static void test_noop_activate(id self, SEL _cmd) {
 #define AVCaptureDevice TestCaptureDevice
 #define NSWorkspace TestWorkspaceProxy
 #define SMAppService TestSMAppService
+#import "../native/settings_prefs.m"
+#import "../native/settings_ui.m"
+#import "../native/agents.m"
+#import "../native/settings_general.m"
+#import "../native/settings_audio.m"
+#import "../native/settings_history.m"
+#import "../native/settings_cleanup.m"
+#import "../native/settings_application.m"
+#import "../native/settings_integrations.m"
+#import "../native/settings.m"
 #import "../native/interface.m"
 #undef SMAppService
 #undef NSWorkspace
@@ -359,6 +380,7 @@ static void reset_env(void) {
     gInstallCode = nil;
     gInstallProgress = nil;
     gInstallCompletion = nil;
+    gTestApplyDockIconCalls = 0;
     gLanguageCandidate = nil;
     gLanguageDownloading = NO;
     gLanguageProgress = -1;
@@ -406,10 +428,10 @@ static void test_explicit_saved_off_preserved(void) {
     reset_env();
     TestDefaults *d = [TestDefaults standardUserDefaults];
 
-    [d setObject:@"off" forKey:kTFPrefDictationKey];
-    [d setBool:NO forKey:kTFPrefDoubleTapEnabled];
-    [d setObject:@"49:4608" forKey:kTFPrefToggleShortcut];
-    [d setBool:NO forKey:kTFPrefAutoPaste];
+    [d setObject:@"off" forKey:@"com.tinyflow.dictationKey"];
+    [d setBool:NO forKey:@"com.tinyflow.doubleTapEnabled"];
+    [d setObject:@"49:4608" forKey:@"com.tinyflow.toggleShortcut"];
+    [d setBool:NO forKey:@"com.tinyflow.autoPaste"];
     gTestAXReady = YES;
     gTestFnReady = YES;
 
@@ -423,10 +445,10 @@ static void test_explicit_saved_off_preserved(void) {
           saved.modifiers == (uint32_t)(controlKey | shiftKey),
           "Saved toggle shortcut must decode from com.tinyflow.toggleShortcut.");
 
-    [d setBool:YES forKey:kTFPrefAutoPaste];
-    [d setObject:@"rightOption" forKey:kTFPrefDictationKey];
-    [d setBool:YES forKey:kTFPrefDoubleTapEnabled];
-    [d removeObjectForKey:kTFPrefToggleShortcut];
+    [d setBool:YES forKey:@"com.tinyflow.autoPaste"];
+    [d setObject:@"rightOption" forKey:@"com.tinyflow.dictationKey"];
+    [d setBool:YES forKey:@"com.tinyflow.doubleTapEnabled"];
+    [d removeObjectForKey:@"com.tinyflow.toggleShortcut"];
     gTestAXReady = NO;
     gTestFnReady = NO;
 
@@ -463,7 +485,7 @@ static void test_explicit_saved_off_preserved(void) {
     tf_set_pref_toggle_shortcut(tf_toggle_shortcut_none());
     check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()),
           "tf_set_pref_toggle_shortcut(none) must clear persisted combo.");
-    check([d objectForKey:kTFPrefToggleShortcut] == nil,
+    check([d objectForKey:@"com.tinyflow.toggleShortcut"] == nil,
           "Clearing toggle shortcut must remove the defaults key.");
 
     [d setBool:YES forKey:@"com.tinyflow.soundEffects"];
@@ -522,14 +544,14 @@ static void test_guided_setup_and_reentry(void) {
     check(gSetup.step == TFSetupAutoPaste && gSetup.progressIndicator.doubleValue == 4.0,
           "Back returns to the prior setup step and progress.");
     [gSetup finishSetup:nil];
-    check([defaults boolForKey:kTFPrefSetupCompleted], "Skip records dismissal.");
+    check([defaults boolForKey:@"com.tinyflow.setupCompleted"], "Skip records dismissal.");
     gSetup = nil;
     gWindowShowCalls = 0;
     tf_show_setup_if_needed();
     check(gSetup == nil && gWindowShowCalls == 0, "Dismissed setup must not reopen on launch.");
 
-    [defaults setObject:@"off" forKey:kTFPrefDictationKey];
-    [defaults setBool:NO forKey:kTFPrefAutoPaste];
+    [defaults setObject:@"off" forKey:@"com.tinyflow.dictationKey"];
+    [defaults setBool:NO forKey:@"com.tinyflow.autoPaste"];
     tf_show_setup();
     check(gSetup != nil && gSetup.step == TFSetupMicrophone,
           "Existing users can reopen setup explicitly.");
@@ -557,7 +579,7 @@ static void test_guided_setup_and_reentry(void) {
           "Navigation preserves saved choices and never requests permission.");
 
     reset_env();
-    [[TestDefaults standardUserDefaults] setBool:YES forKey:kTFPrefSetupCompleted];
+    [[TestDefaults standardUserDefaults] setBool:YES forKey:@"com.tinyflow.setupCompleted"];
     tf_show_setup_if_needed();
     check(gSetup == nil && gWindowShowCalls == 0,
           "Profiles that finished an earlier setup do not reopen when permissions are missing.");
@@ -610,13 +632,13 @@ static void test_isolated_practice_and_finish(void) {
           [gSetup.finishShortcut.stringValue containsString:@"Settings"] &&
           [gSetup.finishOutput.stringValue containsString:@"Copy Last Transcript"],
           "Final instructions describe Right Option, no hard-coded Ctrl+Shift+Space, and manual paste when blocked.");
-    [[TestDefaults standardUserDefaults] setObject:@"49:4608" forKey:kTFPrefToggleShortcut];
+    [[TestDefaults standardUserDefaults] setObject:@"49:4608" forKey:@"com.tinyflow.toggleShortcut"];
     gTestToggleRegistered = YES;
     [gSetup refreshPermissions];
     check([gSetup.finishShortcut.stringValue containsString:@"⌃⇧Space"] &&
           ![gSetup.finishShortcut.stringValue containsString:@"Fn"],
           "Final instructions describe the configured toggle combo when the modifier shortcut is blocked.");
-    [[TestDefaults standardUserDefaults] removeObjectForKey:kTFPrefToggleShortcut];
+    [[TestDefaults standardUserDefaults] removeObjectForKey:@"com.tinyflow.toggleShortcut"];
     gTestToggleRegistered = NO;
     gTestFnReady = YES;
     gTestAXReady = YES;
@@ -661,7 +683,7 @@ static void test_onboarding_model_step_mandatory(void) {
     [gSetup nextStep:nil];
     check(gSetup.step == TFSetupModel, "Next cannot advance while the model is missing.");
     [gSetup finishSetup:nil];
-    check(![defaults boolForKey:kTFPrefSetupCompleted],
+    check(![defaults boolForKey:@"com.tinyflow.setupCompleted"],
           "Skip cannot bypass the mandatory model requirement.");
 
     [gSetup downloadLanguage:gSetup.languageDownloadButton];
@@ -696,13 +718,13 @@ static void test_onboarding_model_step_mandatory(void) {
           "Continue advances to the existing microphone setup flow after install.");
 
     reset_env();
-    [[TestDefaults standardUserDefaults] setBool:YES forKey:kTFPrefSetupCompleted];
+    [[TestDefaults standardUserDefaults] setBool:YES forKey:@"com.tinyflow.setupCompleted"];
     gEnInstalled = NO;
     tf_show_setup_if_needed();
     check(gSetup != nil && gSetup.step == TFSetupModel,
           "Completed setup reopens onboarding when the active model is missing.");
     reset_env();
-    [[TestDefaults standardUserDefaults] setBool:YES forKey:kTFPrefSetupCompleted];
+    [[TestDefaults standardUserDefaults] setBool:YES forKey:@"com.tinyflow.setupCompleted"];
     gWindowShowCalls = 0;
     tf_show_setup_if_needed();
     check(gSetup == nil && gWindowShowCalls == 0,
@@ -713,39 +735,41 @@ static void test_language_download_keeps_active_language(void) {
     reset_env();
     tf_show_setup();
     tf_show_settings();
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(general != nil, "General settings page must exist.");
     check(gInstallCalls == 0 && [tf_setting_language() isEqualToString:@"en"], "Launch keeps the default language.");
-    check(gSettings.languagePopup.numberOfItems == 2 &&
-          [gSettings.languagePopup itemTitleAtIndex:0].length > 0 &&
-          [gSettings.languagePopup itemTitleAtIndex:1].length > 0,
+    check(general.languagePopup.numberOfItems == 2 &&
+          [general.languagePopup itemTitleAtIndex:0].length > 0 &&
+          [general.languagePopup itemTitleAtIndex:1].length > 0,
           "Language pickers list every model variant.");
-    [gSettings.languagePopup selectItemWithTitle:@"Chinese (Traditional)"];
-    [gSettings languageChanged:gSettings.languagePopup];
+    [general.languagePopup selectItemWithTitle:@"Chinese (Traditional)"];
+    [general languageChanged:general.languagePopup];
     check(gInstallCalls == 0 && [tf_setting_language() isEqualToString:@"en"],
           "Browsing a language never downloads or activates it.");
-    check(!gSettings.languageAccessoryRow.hidden && !gSettings.languageDownloadButton.hidden &&
+    check(!general.languageAccessoryRow.hidden && !general.languageDownloadButton.hidden &&
           !gSetup.languageDownloadButton.hidden &&
-          gSettings.languagePopup.selectedItem.image != nil &&
-          [gSettings.languageStatusLabel.stringValue containsString:@"Not downloaded"] &&
+          general.languagePopup.selectedItem.image != nil &&
+          [general.languageStatusLabel.stringValue containsString:@"Not downloaded"] &&
           [gSetup.languageStatusLabel.stringValue containsString:@"Download size"] &&
           [gSetup.languagePopup.titleOfSelectedItem containsString:@"download"],
           "Both pickers mirror the pending selection and offer an explicit download with size.");
     check(gPromptAXCalls == 0 && gRequestFnCalls == 0 && gRequestMicCalls == 0,
           "Language selection never requests permissions.");
 
-    [gSettings downloadLanguage:gSettings.languageDownloadButton];
+    [general downloadLanguage:general.languageDownloadButton];
     check(gInstallCalls == 1 && [gInstallCode isEqualToString:@"zh-Hant"] && !gSetup.languagePopup.enabled &&
-          !gSettings.languagePopup.enabled && gSettings.languageProgressIndicator.indeterminate &&
+          !general.languagePopup.enabled && general.languageProgressIndicator.indeterminate &&
           gSetup.languageProgressIndicator.indeterminate, "Download starts only on action and coordinates both windows.");
     gInstallProgress(0.5);
     check([gSetup.languageStatusLabel.stringValue containsString:@"50%"] &&
-          [gSettings.languageStatusLabel.stringValue containsString:@"50%"],
+          [general.languageStatusLabel.stringValue containsString:@"50%"],
           "Determinate progress is visible in both pickers.");
     gInstallCompletion([NSError errorWithDomain:@"Test" code:1 userInfo:nil]);
     check([tf_setting_language() isEqualToString:@"en"] &&
-          [gSettings.languageDownloadButton.title isEqualToString:@"Retry Download"] &&
+          [general.languageDownloadButton.title isEqualToString:@"Retry Download"] &&
           [gSetup.languageDownloadButton.title isEqualToString:@"Retry Download"] &&
-          gSettings.languageProgressIndicator.hidden && gSetup.languageProgressIndicator.hidden &&
-          gSettings.languagePopup.enabled && gSetup.languagePopup.enabled,
+          general.languageProgressIndicator.hidden && gSetup.languageProgressIndicator.hidden &&
+          general.languagePopup.enabled && gSetup.languagePopup.enabled,
           "An install failure preserves the current language and offers retry in both windows.");
 
     [gSetup downloadLanguage:gSetup.languageDownloadButton];
@@ -754,17 +778,19 @@ static void test_language_download_keeps_active_language(void) {
     gModelInstalled = YES;
     gInstallCompletion(nil);
     check([tf_setting_language() isEqualToString:@"zh-Hant"] &&
-          [gSettings.languagePopup.titleOfSelectedItem isEqualToString:@"Chinese (Traditional)"] &&
+          [general.languagePopup.titleOfSelectedItem isEqualToString:@"Chinese (Traditional)"] &&
           [gSetup.languagePopup.titleOfSelectedItem containsString:@"installed"] &&
-          gSettings.languageAccessoryRow.hidden && gSettings.languageDownloadButton.hidden &&
+          !general.languageAccessoryRow.hidden && general.languageDownloadButton.hidden &&
+          [general.languageStatusLabel.stringValue containsString:@"Installed"] &&
           gSetup.languageDownloadButton.hidden,
           "A successful install activates the requested script in both pickers.");
 
-    [gSettings.languagePopup selectItemWithTitle:@"English"];
-    [gSettings languageChanged:gSettings.languagePopup];
+    [general.languagePopup selectItemWithTitle:@"English"];
+    [general languageChanged:general.languagePopup];
     check(gInstallCalls == 2 && [tf_setting_language() isEqualToString:@"en"] &&
-          gSettings.languagePopup.selectedItem.image == nil &&
-          gSettings.languageAccessoryRow.hidden,
+          general.languagePopup.selectedItem.image == nil &&
+          general.languageDownloadButton.hidden &&
+          [general.languageStatusLabel.stringValue containsString:@"Installed"],
           "Installed English has no qualifier or download icon and switches immediately without another download.");
 }
 
@@ -775,120 +801,132 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXReady = NO;
     gTestFnReady = NO;
 
-    /* Settings shows default Right Option + double-tap controls, collapsed disclosure, missing buttons, and Finder helper. */
+    /* Settings shows default Option + Right + Hold or double-tap controls, collapsed disclosure, missing buttons, and Finder helper. */
     tf_show_settings();
     check(gSettings != nil, "Settings controller should initialize.");
-    check([gSettings.dictationKeyPopup isKindOfClass:[NSPopUpButton class]] &&
-          [gSettings.dictationKeyPopup.titleOfSelectedItem containsString:@"Right Option"],
-          "Settings dictation key selector must default to Right Option even when denied.");
-    check([[gSettings.dictationKeyPopup accessibilityLabel] isEqualToString:@"Dictation key"],
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(general != nil, "General settings page should initialize.");
+    check([general.shortcutKeyPopup isKindOfClass:[NSPopUpButton class]] &&
+          [general.shortcutKeyPopup.titleOfSelectedItem containsString:@"Option"],
+          "Settings dictation key selector must default to Option even when denied.");
+    check([[general.shortcutKeyPopup accessibilityLabel] isEqualToString:@"Dictation key"],
           "Dictation key selector must expose an accessibility label.");
-    check([gSettings.doubleTapSwitch isKindOfClass:[NSSwitch class]] &&
-          gSettings.doubleTapSwitch.state == NSControlStateValueOn,
-          "Settings double-tap NSSwitch must default ON even when denied.");
-    check([[gSettings.doubleTapSwitch accessibilityLabel] isEqualToString:@"Double-tap to toggle dictation"],
-          "Double-tap switch must expose an accessibility label.");
-    check([gSettings.autoPasteSwitch isKindOfClass:[NSSwitch class]] &&
-          gSettings.autoPasteSwitch.state == NSControlStateValueOn,
+    check([general.shortcutSidePopup.titleOfSelectedItem isEqualToString:@"Right"],
+          "Settings shortcut side selector must default to Right.");
+    check([general.shortcutModePopup isKindOfClass:[NSPopUpButton class]] &&
+          [general.shortcutModePopup.titleOfSelectedItem containsString:@"Hold or double-tap"],
+          "Settings shortcut mode selector must default to Hold or double-tap even when denied.");
+    check([[general.shortcutModePopup accessibilityLabel] isEqualToString:@"Activation"],
+          "Shortcut mode selector must expose an accessibility label.");
+    check([general.autoPasteSwitch isKindOfClass:[NSSwitch class]] &&
+          general.autoPasteSwitch.state == NSControlStateValueOn,
           "Settings Auto-Paste NSSwitch must default ON even when denied.");
-    check([[gSettings.shortcutKeycaps accessibilityLabel] isEqualToString:@"No toggle shortcut set"],
+    check([[general.shortcutKeycaps accessibilityLabel] isEqualToString:@"No toggle shortcut set"],
           "Optional toggle shortcut must start unset.");
-    check(gSettings.toggleShortcutClearButton.hidden,
+    check(general.toggleShortcutClearButton.hidden,
           "Clear button must be hidden when no toggle shortcut is set.");
-    check(!gSettings.permissionsExpanded && gSettings.permissionsDetailView.hidden,
+    check(!general.permissionsExpanded && general.permissionsDetailView.hidden,
           "Permission details start collapsed.");
-    check([gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"3 permissions required"],
+    check([general.permissionsSummaryLabel.stringValue isEqualToString:@"3 permissions required"],
           "Collapsed summary counts missing enabled permissions.");
-    check(!gSettings.permissionsFixButton.hidden,
+    check(!general.permissionsFixButton.hidden,
           "Collapsed missing permission summary must expose a visible Fix button.");
-    check([gSettings.permissionsDisclosureButton.accessibilityValue containsString:@"Collapsed"],
+    check([general.permissionsDisclosureButton.accessibilityValue containsString:@"Collapsed"],
           "Disclosure exposes collapsed state to VoiceOver.");
 
-    [gSettings togglePermissionsDisclosure:nil];
-    check(gSettings.permissionsExpanded && !gSettings.permissionsDetailView.hidden &&
-          [gSettings.permissionsDisclosureButton.accessibilityValue containsString:@"Expanded"],
+    [general togglePermissionsDisclosure:nil];
+    check(general.permissionsExpanded && !general.permissionsDetailView.hidden &&
+          [general.permissionsDisclosureButton.accessibilityValue containsString:@"Expanded"],
           "Disclosure expands permission rows and updates VoiceOver state.");
-    check(gSettings.micBtn.hidden == NO && gSettings.fnBtn.hidden == NO && gSettings.axBtn.hidden == NO,
+    check(general.micBtn.hidden == NO && general.fnBtn.hidden == NO && general.axBtn.hidden == NO,
           "All three missing permission buttons must be visible when expanded.");
-    check(gSettings.appHelperView.hidden == NO,
+    check(general.appHelperView.hidden == NO,
           "Running app helper view must be visible when an enabled permission is missing.");
 
     /* Separate explicit actions call only their own helper. */
-    [gSettings requestMicAccess:dummySender];
+    [general requestMicAccess:dummySender];
     check(gRequestMicCalls == 1 && gRequestFnCalls == 0 && gPromptAXCalls == 0,
           "Mic Allow must only request Microphone access.");
-    [gSettings requestFnAccess:dummySender];
+    [general requestFnAccess:dummySender];
     check(gRequestFnCalls == 1 && gPromptAXCalls == 0,
           "Input Monitoring Allow must only request Input Monitoring access.");
-    [gSettings requestAccessibility:dummySender];
+    [general requestAccessibility:dummySender];
     check(gPromptAXCalls == 1,
           "Accessibility Allow must only prompt Accessibility.");
 
     /* Finder reveal selects the running bundle URL. */
-    [gSettings revealAppInFinder:dummySender];
+    [general revealAppInFinder:dummySender];
     check(gRevealCalls == 1 && gLastRevealedURLs.count == 1,
           "Reveal in Finder must invoke activateFileViewerSelectingURLs with running app URL.");
 
     /* Explicit toggles: turning OFF does not prompt; turning ON while missing requests permission. */
     gPromptAXCalls = 0;
     gRequestFnCalls = 0;
-    gSettings.autoPasteSwitch.state = NSControlStateValueOff;
-    [gSettings autoPasteToggled:gSettings.autoPasteSwitch];
+    general.autoPasteSwitch.state = NSControlStateValueOff;
+    [general autoPasteToggled:general.autoPasteSwitch];
     check(tf_setting_auto_paste() == NO && gPromptAXCalls == 0,
           "Turning Auto-Paste OFF must save NO without prompting.");
 
-    [gSettings.dictationKeyPopup selectItemWithTitle:@"Off"];
-    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
+    [general.shortcutKeyPopup selectItemWithTitle:@"Off"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
     check(tf_setting_dictation_key() == TF_DICTATION_KEY_OFF && gRequestFnCalls == 0,
           "Selecting Off must save OFF without prompting.");
-    check(gSettings.appHelperView.hidden == YES,
+    check(general.appHelperView.hidden == YES,
           "App helper view should hide when dictation key and Auto-Paste are off.");
 
-    gSettings.doubleTapSwitch.state = NSControlStateValueOff;
-    [gSettings doubleTapToggled:gSettings.doubleTapSwitch];
+    [general.shortcutModePopup selectItemWithTitle:@"Hold"];
+    [general shortcutModeChanged:general.shortcutModePopup];
     check(tf_setting_double_tap_enabled() == NO && gRequestFnCalls == 0,
-          "Turning double-tap OFF must save NO without prompting.");
-    gSettings.doubleTapSwitch.state = NSControlStateValueOn;
-    [gSettings doubleTapToggled:gSettings.doubleTapSwitch];
+          "Selecting Hold must save double-tap OFF without prompting.");
+    [general.shortcutModePopup selectItemWithTitle:@"Hold or double-tap"];
+    [general shortcutModeChanged:general.shortcutModePopup];
     check(tf_setting_double_tap_enabled() == YES,
-          "Turning double-tap ON must persist YES.");
+          "Selecting Hold or double-tap must persist double-tap ON.");
 
-    [gSettings.dictationKeyPopup selectItemWithTitle:@"Left Option (⌥)"];
-    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
+    [general.shortcutSidePopup selectItemWithTitle:@"Left"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutKeyPopup selectItemWithTitle:@"Option (⌥)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
     check(tf_setting_dictation_key() == TF_DICTATION_KEY_LEFT_OPTION && gRequestFnCalls == 1,
           "Selecting Left Option must save it and request Input Monitoring when missing.");
 
-    gSettings.autoPasteSwitch.state = NSControlStateValueOn;
-    [gSettings autoPasteToggled:gSettings.autoPasteSwitch];
+    general.autoPasteSwitch.state = NSControlStateValueOn;
+    [general autoPasteToggled:general.autoPasteSwitch];
     check(tf_setting_auto_paste() == YES && gPromptAXCalls == 1,
           "Turning Auto-Paste ON while missing must save YES and prompt Accessibility.");
 
-    [gSettings.dictationKeyPopup selectItemWithTitle:@"Right Option (⌥)"];
-    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
-    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION && gRequestFnCalls == 2,
+    [general.shortcutSidePopup selectItemWithTitle:@"Right"];
+    [general shortcutSideChanged:general.shortcutSidePopup];
+    [general.shortcutKeyPopup selectItemWithTitle:@"Fn (Globe)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_FN && gRequestFnCalls == 2,
+          "Selecting Fn must save it and request Input Monitoring when missing.");
+    [general.shortcutKeyPopup selectItemWithTitle:@"Option (⌥)"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION && gRequestFnCalls == 3,
           "Selecting Right Option while missing must save it and request Input Monitoring.");
 
     /* Optional toggle shortcut recording: Esc cancel, validation, save/display/clear, conflict revert. */
     gTestToggleRegisterCalls = 0;
-    [gSettings toggleShortcutRecordClicked:nil];
-    check(gSettings.recordingToggleShortcut &&
-          [gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Recording"],
+    [general toggleShortcutRecordClicked:nil];
+    check(general.recordingToggleShortcut &&
+          [general.shortcutKeycaps.accessibilityLabel containsString:@"Recording"],
           "Record must enter recording mode.");
-    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
-    check(!gSettings.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
-          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"cancelled"],
+    [general handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+    check(!general.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+          [general.toggleShortcutFeedbackLabel.stringValue containsString:@"cancelled"],
           "Esc while recording cancels without setting a combo.");
 
-    [gSettings toggleShortcutRecordClicked:nil];
-    [gSettings handleToggleShortcutKeyCode:kVK_ANSI_A carbonModifiers:0];
-    check(gSettings.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
-          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⌥⇧⌘"],
+    [general toggleShortcutRecordClicked:nil];
+    [general handleToggleShortcutKeyCode:kVK_ANSI_A carbonModifiers:0];
+    check(general.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+          [general.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⌥⇧⌘"],
           "Bare letter must be rejected with clear inline feedback.");
-    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+    [general handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
 
-    [gSettings toggleShortcutRecordClicked:nil];
-    [gSettings handleToggleShortcutKeyCode:kVK_Space carbonModifiers:(uint32_t)(controlKey | shiftKey)];
-    check(!gSettings.recordingToggleShortcut && gTestToggleRegisterCalls == 1 &&
+    [general toggleShortcutRecordClicked:nil];
+    [general handleToggleShortcutKeyCode:kVK_Space carbonModifiers:(uint32_t)(controlKey | shiftKey)];
+    check(!general.recordingToggleShortcut && gTestToggleRegisterCalls == 1 &&
           gTestLastToggleKeycode == kVK_Space &&
           gTestLastToggleModifiers == (uint32_t)(controlKey | shiftKey),
           "Recording Control+Shift+Space must register through the Carbon helper.");
@@ -896,42 +934,42 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     check(recorded.keycode == kVK_Space &&
           recorded.modifiers == (uint32_t)(controlKey | shiftKey),
           "Recorded toggle combo must persist in NSUserDefaults.");
-    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
-          !gSettings.toggleShortcutClearButton.hidden,
+    check([general.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
+          !general.toggleShortcutClearButton.hidden,
           "Saved combo must show keycaps/accessibility and reveal Clear.");
-    check([gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⇧Space"],
+    check([general.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⇧Space"],
           "Saving combo must show inline feedback.");
     [gSettings refreshAll];
-    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"],
+    check([general.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"],
           "Refresh must preserve recorded combo display.");
 
-    [gSettings toggleShortcutRecordClicked:nil];
-    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+    [general toggleShortcutRecordClicked:nil];
+    [general handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
     check(tf_toggle_shortcut_equal(tf_setting_toggle_shortcut(), recorded),
           "Esc while recording must preserve an existing combo.");
 
     gTestToggleRegisterSucceeds = NO;
     gTestToggleError = @"Shortcut ⌘K unavailable or already in use (OSStatus -9878).";
-    [gSettings toggleShortcutRecordClicked:nil];
-    [gSettings handleToggleShortcutKeyCode:kVK_ANSI_K carbonModifiers:cmdKey];
-    check(!gSettings.recordingToggleShortcut,
+    [general toggleShortcutRecordClicked:nil];
+    [general handleToggleShortcutKeyCode:kVK_ANSI_K carbonModifiers:cmdKey];
+    check(!general.recordingToggleShortcut,
           "Conflict ends recording mode.");
     check(tf_toggle_shortcut_equal(tf_setting_toggle_shortcut(), recorded),
           "Conflict must revert preference to the previous combo.");
-    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
-          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"unavailable"],
+    check([general.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
+          [general.toggleShortcutFeedbackLabel.stringValue containsString:@"unavailable"],
           "Conflict must revert display and show clear inline feedback.");
     gTestToggleRegisterSucceeds = YES;
     gTestToggleError = nil;
 
-    [gSettings toggleShortcutClearClicked:nil];
+    [general toggleShortcutClearClicked:nil];
     check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
           gTestLastToggleKeycode == -1 && gTestLastToggleModifiers == 0,
           "Clear must unregister and clear the preference.");
-    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"No toggle shortcut set"] &&
-          gSettings.toggleShortcutClearButton.hidden,
+    check([general.shortcutKeycaps.accessibilityLabel containsString:@"No toggle shortcut set"] &&
+          general.toggleShortcutClearButton.hidden,
           "Clear must update keycaps and hide Clear.");
-    check([gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"cleared"],
+    check([general.toggleShortcutFeedbackLabel.stringValue containsString:@"cleared"],
           "Clear must show inline feedback.");
 
     /* When ready and saved OFF, switches remain OFF and buttons/helper hide. */
@@ -943,14 +981,14 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     tf_set_pref_auto_paste(NO);
     tf_set_pref_dictation_key(TF_DICTATION_KEY_OFF);
     [gSettings refreshAll];
-    check(gSettings.autoPasteSwitch.state == NSControlStateValueOff && gSettings.axBtn.hidden == YES,
+    check(general.autoPasteSwitch.state == NSControlStateValueOff && general.axBtn.hidden == YES,
           "Ready AX with saved NO keeps switch OFF and hides Allow button.");
-    check([gSettings.dictationKeyPopup.titleOfSelectedItem isEqualToString:@"Off"] &&
-          gSettings.fnBtn.hidden == YES,
+    check([general.shortcutKeyPopup.titleOfSelectedItem isEqualToString:@"Off"] &&
+          general.fnBtn.hidden == YES,
           "Ready modifier key Off keeps selector Off and hides Allow button.");
-    check(gSettings.micBtn.hidden == YES && gSettings.appHelperView.hidden == YES &&
-          gSettings.permissionsFixButton.hidden == YES &&
-          [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
+    check(general.micBtn.hidden == YES && general.appHelperView.hidden == YES &&
+          general.permissionsFixButton.hidden == YES &&
+          [general.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
           "When all three permissions are genuinely granted (even with shortcuts OFF), summary says All permissions granted.");
 
     gTestFnReady = NO;
@@ -958,9 +996,9 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXReady = NO;
     gTestAXTrusted = NO;
     [gSettings refreshPermissions];
-    check(gSettings.micBtn.hidden == YES && gSettings.appHelperView.hidden == YES &&
-          gSettings.permissionsFixButton.hidden == YES &&
-          [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"Ready"],
+    check(general.micBtn.hidden == YES && general.appHelperView.hidden == YES &&
+          general.permissionsFixButton.hidden == YES &&
+          [general.permissionsSummaryLabel.stringValue isEqualToString:@"Ready"],
           "Authorized mic with optional services off and ungranted must not say All permissions granted.");
 
     /* Granular state distinctions: Input Monitoring listener inactive vs blocked; post-only vs mismatch vs full ready. */
@@ -971,38 +1009,38 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXReady = NO;
     gTestAXTrusted = YES;
     [gSettings refreshPermissions];
-    check([gSettings.fnStatus.stringValue isEqualToString:@"Listener inactive"] &&
-          [gSettings.fnBtn.title isEqualToString:@"Retry"] && !gSettings.fnBtn.hidden &&
-          [gSettings.fnStatus.toolTip containsString:@"Right Option"],
+    check([general.fnStatus.stringValue isEqualToString:@"Listener inactive"] &&
+          [general.fnBtn.title isEqualToString:@"Retry"] && !general.fnBtn.hidden &&
+          [general.fnStatus.toolTip containsString:@"Right Option"],
           "Input Monitoring preflight allowed with inactive tap must show Listener inactive, Retry, and configured key.");
-    check([gSettings.axStatus.stringValue isEqualToString:@"Event post blocked"] &&
-          [gSettings.axBtn.title isEqualToString:@"Repair…"] && !gSettings.axBtn.hidden,
+    check([general.axStatus.stringValue isEqualToString:@"Event post blocked"] &&
+          [general.axBtn.title isEqualToString:@"Repair…"] && !general.axBtn.hidden,
           "AX trusted with post-event denied must show Event post blocked and Repair.");
-    check(!gSettings.appHelperView.hidden && !gSettings.permissionsFixButton.hidden &&
-          [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"2 permissions required"],
+    check(!general.appHelperView.hidden && !general.permissionsFixButton.hidden &&
+          [general.permissionsSummaryLabel.stringValue isEqualToString:@"2 permissions required"],
           "Helper view and Fix button must stay visible on mismatch or listener failure.");
 
     gTestFnReady = YES;
     gTestAXReady = YES;
     gTestAXTrusted = NO;
     [gSettings refreshPermissions];
-    check(gSettings.fnBtn.hidden == YES && [gSettings.fnStatus.stringValue isEqualToString:@"Ready"],
+    check(general.fnBtn.hidden == YES && [general.fnStatus.stringValue isEqualToString:@"Ready"],
           "Active modifier listener must hide Input Monitoring repair button.");
-    check([gSettings.axStatus.stringValue isEqualToString:@"Focus check off"] &&
-          [gSettings.axBtn.title isEqualToString:@"Focus Check…"] && !gSettings.axBtn.hidden &&
-          [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"Accessibility permission required"] &&
-          !gSettings.permissionsFixButton.hidden,
+    check([general.axStatus.stringValue isEqualToString:@"Focus check off"] &&
+          [general.axBtn.title isEqualToString:@"Focus Check…"] && !general.axBtn.hidden &&
+          [general.permissionsSummaryLabel.stringValue isEqualToString:@"Accessibility permission required"] &&
+          !general.permissionsFixButton.hidden,
           "Single missing Accessibility must name it in summary and show Fix.");
 
     gTestAXTrusted = YES;
     [gSettings refreshPermissions];
-    check(gSettings.axBtn.hidden == YES && gSettings.appHelperView.hidden == YES &&
-          gSettings.permissionsFixButton.hidden == YES &&
-          [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
+    check(general.axBtn.hidden == YES && general.appHelperView.hidden == YES &&
+          general.permissionsFixButton.hidden == YES &&
+          [general.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
           "Fully granted Mic, Input Monitoring, and Auto-Paste must show All permissions granted and hide Fix.");
 
     /* Explicit Relaunch action delegates to tf_relaunch_app(). */
-    [gSettings relaunchApp:dummySender];
+    [general relaunchApp:dummySender];
     check(gRelaunchCalls == 1, "Settings Restart button must invoke tf_relaunch_app.");
 
     /* Setup separate explicit actions and denied mic opening Microphone privacy pane. */
@@ -1035,125 +1073,132 @@ static void test_settings_redesign_states_menu_and_polling(void) {
     gTestAXTrusted = YES;
     tf_show_settings();
 
-    // Toolbar tab labels & icons.
-    NSArray<NSToolbarItem *> *items = gSettings.window.toolbar.items;
-    check(items.count == 3, "Settings toolbar must have 3 tabs.");
-    check([items[0].label isEqualToString:@"Dictation"] &&
-          [items[1].label isEqualToString:@"Vocabulary"] &&
-          [items[2].label isEqualToString:@"Integrations"],
-          "Toolbar tabs must be labelled Dictation, Vocabulary, Integrations.");
+    // Sidebar pages only for real features.
+    NSArray<TFSettingPageController *> *pages = gSettings.pageControllers;
+    check(pages.count == 6, "Settings sidebar must have 6 pages.");
+    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application", @"Integrations"];
+    for (NSUInteger i = 0; i < pages.count; i++) {
+        check([pages[i].title isEqualToString:titles[i]],
+              "Settings sidebar pages must be General, Audio, History, Cleanup, Application, Integrations.");
+        check(![pages[i].title isEqualToString:@"Vocabulary"],
+              "Settings must not expose a Vocabulary page.");
+    }
+
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(general != nil, "General page must be available.");
 
     // Keycaps accessibility and keyboard navigation loop.
-    check([gSettings.shortcutKeycaps.accessibilityLabel isEqualToString:@"No toggle shortcut set"],
+    check([general.shortcutKeycaps.accessibilityLabel isEqualToString:@"No toggle shortcut set"],
           "Unset toggle shortcut keycaps must expose accessible label.");
-    check(gSettings.window.initialFirstResponder == gSettings.languagePopup &&
-          gSettings.languagePopup.nextKeyView != nil &&
-          gSettings.moreButton.nextKeyView == gSettings.languagePopup,
-          "Settings window must configure a closed key-view loop.");
+    check(gSettings.window.initialFirstResponder == gSettings.searchField &&
+          gSettings.searchField.nextKeyView == gSettings.pageTable &&
+          gSettings.pageTable.nextKeyView == gSettings.footerMenuButton &&
+          gSettings.footerMenuButton.nextKeyView != nil,
+          "Settings window must configure a closed key-view loop starting at Search.");
 
     // Idle state: no Ready copy, Start Dictation with disabled Copy Last beside it.
-    check([gSettings.toggleButton.title isEqualToString:@"Start Dictation"] && gSettings.toggleButton.enabled &&
-          gSettings.liveStatusLabel.hidden,
+    check([general.toggleButton.title isEqualToString:@"Start Dictation"] && general.toggleButton.enabled &&
+          general.liveStatusLabel.hidden,
           "Idle Settings dictation row must show Start Dictation with no idle status copy.");
-    check([gSettings.lastCopyButton.title isEqualToString:@"Copy Last"] &&
-          [gSettings.lastCopyButton.accessibilityLabel isEqualToString:@"Copy last transcript"] &&
-          !gSettings.lastCopyButton.enabled,
+    check([general.lastCopyButton.title isEqualToString:@"Copy Last"] &&
+          [general.lastCopyButton.accessibilityLabel isEqualToString:@"Copy last transcript"] &&
+          !general.lastCopyButton.enabled,
           "Copy Last button must sit beside Start Dictation, be labelled, and stay disabled without a transcript.");
 
     gTestHasLastTranscript = YES;
     [gSettings refreshLiveStatus];
-    check(gSettings.lastCopyButton.enabled, "Copy Last must enable when a last transcript exists.");
-    [gSettings copyLastTranscriptClicked:nil];
-    check(gTestCopyLastCalls == 1 && !gSettings.liveStatusLabel.hidden &&
-          [gSettings.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V."],
+    check(general.lastCopyButton.enabled, "Copy Last must enable when a last transcript exists.");
+    [general copyLastTranscriptClicked:nil];
+    check(gTestCopyLastCalls == 1 && !general.liveStatusLabel.hidden &&
+          [general.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V."],
           "Copy Last button must copy the last transcript and show Copied — press ⌘V.");
     gTestHasLastTranscript = NO;
     gTestCopyLastCalls = 0;
-    [gSettings refreshDictationControls];
-    check(!gSettings.lastCopyButton.enabled, "Copy Last disables again when no transcript is cached.");
+    [general refreshDictationControls];
+    check(!general.lastCopyButton.enabled, "Copy Last disables again when no transcript is cached.");
 
     // Listening / Transcribing / Error states (no duplicated error text).
     gLastStatus = TF_RECORDING;
     gLastDetail = @"";
     [gSettings refreshLiveStatus];
-    check([gSettings.toggleButton.title isEqualToString:@"Stop Dictation"] && gSettings.toggleButton.enabled &&
-          !gSettings.liveStatusLabel.hidden && [gSettings.liveStatusLabel.stringValue containsString:@"Listening"],
+    check([general.toggleButton.title isEqualToString:@"Stop Dictation"] && general.toggleButton.enabled &&
+          !general.liveStatusLabel.hidden && [general.liveStatusLabel.stringValue containsString:@"Listening"],
           "Recording state switches button to Stop Dictation and shows Listening.");
 
     gLastStatus = TF_TRANSCRIBING;
     gLastDetail = @"";
     [gSettings refreshLiveStatus];
-    check([gSettings.toggleButton.title isEqualToString:@"Transcribing…"] && !gSettings.toggleButton.enabled &&
-          gSettings.liveStatusLabel.hidden,
+    check([general.toggleButton.title isEqualToString:@"Transcribing…"] && !general.toggleButton.enabled &&
+          general.liveStatusLabel.hidden,
           "Transcribing state disables button and does not duplicate Transcribing text.");
 
     gLastStatus = TF_MICROPHONE_ERROR;
     gLastDetail = @"Microphone disconnected";
     [gSettings refreshLiveStatus];
-    check([gSettings.toggleButton.title isEqualToString:@"Start Dictation"] && gSettings.toggleButton.enabled &&
-          [gSettings.liveStatusLabel.stringValue isEqualToString:@"Microphone disconnected"],
+    check([general.toggleButton.title isEqualToString:@"Start Dictation"] && general.toggleButton.enabled &&
+          [general.liveStatusLabel.stringValue isEqualToString:@"Microphone disconnected"],
           "Error state shows detail once without repeating generic error title.");
 
     gLastStatus = TF_DONE;
     gLastDetail = @"Copied — press ⌘V (auto-paste is off).";
     [gSettings refreshLiveStatus];
-    check([gSettings.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
+    check([general.liveStatusLabel.stringValue isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
           "Settings live status must surface the copy-fallback Copied — press ⌘V message.");
 
     // Ellipsis menu items include guided setup, manual refresh, diagnostics, reveal, privacy panes, restart, About.
     NSMenu *more = [gSettings buildMoreMenu];
-    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    NSMutableArray<NSString *> *menuTitles = [NSMutableArray array];
     for (NSMenuItem *mi in more.itemArray) {
-        if (!mi.isSeparatorItem) [titles addObject:mi.title];
+        if (!mi.isSeparatorItem) [menuTitles addObject:mi.title];
     }
-    check([titles containsObject:@"Guided Setup…"] &&
-          [titles containsObject:@"Refresh Status"] &&
-          [titles containsObject:@"Copy Diagnostics"] &&
-          [titles containsObject:@"Reveal Running App in Finder"] &&
-          [titles containsObject:@"Open Microphone Settings…"] &&
-          [titles containsObject:@"Open Input Monitoring Settings…"] &&
-          [titles containsObject:@"Open Accessibility Settings…"] &&
-          [titles containsObject:@"Restart TinyFlow"] &&
-          [titles containsObject:@"About TinyFlow"],
+    check([menuTitles containsObject:@"Guided Setup…"] &&
+          [menuTitles containsObject:@"Refresh Status"] &&
+          [menuTitles containsObject:@"Copy Diagnostics"] &&
+          [menuTitles containsObject:@"Reveal Running App in Finder"] &&
+          [menuTitles containsObject:@"Open Microphone Settings…"] &&
+          [menuTitles containsObject:@"Open Input Monitoring Settings…"] &&
+          [menuTitles containsObject:@"Open Accessibility Settings…"] &&
+          [menuTitles containsObject:@"Restart TinyFlow"] &&
+          [menuTitles containsObject:@"About TinyFlow"],
           "More ellipsis menu must expose Guided Setup, all secondary actions, and About.");
 
     // Bounded quiet permission polling: inactive when all ready & collapsed, active when pending, stops when exhausted.
     gTestSettingsVisible = YES;
     [gSettings refreshPermissions];
-    check(gSettings.permissionPollTimer == nil, "No polling timer when visible, collapsed, and all permissions ready.");
+    check(general.permissionPollTimer == nil, "No polling timer when visible, collapsed, and all permissions ready.");
 
     gTestMicStatus = AVAuthorizationStatusDenied;
-    [gSettings resetPermissionPollBudget];
+    [general resetPermissionPollBudget];
     [gSettings refreshPermissions];
-    check(gSettings.permissionPollTimer != nil && gSettings.permissionPollRemaining == kTFPermissionPollMaxTicks,
+    check(general.permissionPollTimer != nil && general.permissionPollRemaining == kTFPermissionPollMaxTicks,
           "Quiet poll timer starts with bounded budget when an enabled permission is missing.");
-    check([gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"Microphone permission required"] &&
-          !gSettings.permissionsFixButton.hidden,
+    check([general.permissionsSummaryLabel.stringValue isEqualToString:@"Microphone permission required"] &&
+          !general.permissionsFixButton.hidden,
           "Single missing Microphone must name it in summary and show Fix.");
     // Clicking Fix when a single permission is missing expands details and invokes that service's action.
-    [gSettings setPermissionsExpanded:NO animated:NO];
-    [gSettings fixPermissionsClicked:gSettings.permissionsFixButton];
-    check(gSettings.permissionsExpanded && gOpenedURLCount == 1 &&
+    [general setPermissionsExpanded:NO animated:NO];
+    [general fixPermissionsClicked:general.permissionsFixButton];
+    check(general.permissionsExpanded && gOpenedURLCount == 1 &&
           [gLastOpenedURL containsString:@"Privacy_Microphone"],
           "Fix for single denied Microphone expands disclosure and opens Microphone settings.");
 
     NSUInteger promptsBefore = gPromptAXCalls + gRequestFnCalls + gRequestMicCalls;
     for (NSInteger i = 0; i < kTFPermissionPollMaxTicks; i++) {
-        [gSettings permissionPollTick];
+        [general permissionPollTick];
     }
-    check(gSettings.permissionPollTimer == nil && gSettings.permissionPollRemaining == 0 &&
+    check(general.permissionPollTimer == nil && general.permissionPollRemaining == 0 &&
           (gPromptAXCalls + gRequestFnCalls + gRequestMicCalls) == promptsBefore,
           "Quiet poll timer stops at budget exhaustion and never prompts for permissions.");
 
     // Expanding disclosure resets budget and polls; closing window stops timer immediately.
-    [gSettings setPermissionsExpanded:YES animated:NO];
-    check(gSettings.permissionPollTimer != nil, "Expanding permission disclosure restarts bounded quiet polling.");
+    [general setPermissionsExpanded:YES animated:NO];
+    check(general.permissionPollTimer != nil, "Expanding permission disclosure restarts bounded quiet polling.");
     gTestMicStatus = AVAuthorizationStatusAuthorized;
-    [gSettings permissionPollTick];
-    check([gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
+    [general permissionPollTick];
+    check([general.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
           "Quiet poll tick picks up newly granted permission automatically.");
     [gSettings windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:gSettings.window]];
-    check(gSettings.permissionPollTimer == nil, "Closing Settings window stops polling timer immediately.");
+    check(general.permissionPollTimer == nil, "Closing Settings window stops polling timer immediately.");
 }
 
 static void collect_text_values(NSView *view, NSMutableArray<NSString *> *out, BOOL includeHidden) {
@@ -1333,67 +1378,70 @@ static void test_launch_at_login_and_duplicate_warning(void) {
     reset_env();
     check(tf_setting_launch_at_login() == NO, "Launch at Login preference must default off.");
     tf_show_settings();
-    check([gSettings.launchAtLoginSwitch isKindOfClass:[NSSwitch class]] &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff,
+    TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(app != nil && general != nil, "Application and General pages must exist.");
+    check([app.launchAtLoginSwitch isKindOfClass:[NSSwitch class]] &&
+          app.launchAtLoginSwitch.state == NSControlStateValueOff,
           "Settings Launch at Login NSSwitch must default off.");
-    check([[gSettings.launchAtLoginSwitch accessibilityLabel] isEqualToString:@"Launch at Login"] &&
-          gSettings.launchAtLoginSwitch.toolTip.length > 0,
+    check([[app.launchAtLoginSwitch accessibilityLabel] isEqualToString:@"Launch at Login"] &&
+          app.launchAtLoginSwitch.toolTip.length > 0,
           "Launch at Login switch must expose an accessibility label and tooltip.");
-    check(gSettings.launchAtLoginFeedbackLabel.hidden && gSettings.duplicateWarningLabel.hidden,
+    check(app.launchAtLoginFeedbackLabel.hidden && general.duplicateWarningLabel.hidden,
           "Launch at Login feedback and duplicate warning start hidden.");
     check(gTestLaunchAtLoginRegisterCalls == 0 && gTestLaunchAtLoginUnregisterCalls == 0,
           "Opening Settings must not register or unregister login items.");
 
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(gTestLaunchAtLoginRegisterCalls == 1 &&
           gTestLaunchAtLoginStatus == SMAppServiceStatusEnabled &&
           tf_setting_launch_at_login() == YES &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
-          !gSettings.launchAtLoginFeedbackLabel.hidden &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"launch at login"],
+          app.launchAtLoginSwitch.state == NSControlStateValueOn &&
+          !app.launchAtLoginFeedbackLabel.hidden &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"launch at login"],
           "Enabling Launch at Login registers the main app and persists the preference.");
 
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOff;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOff;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(gTestLaunchAtLoginUnregisterCalls == 1 &&
           gTestLaunchAtLoginStatus == SMAppServiceStatusNotRegistered &&
           tf_setting_launch_at_login() == NO &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"no longer"],
+          app.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"no longer"],
           "Disabling Launch at Login unregisters the main app and persists the preference.");
 
     gTestLaunchAtLoginRegisterResult = NO;
     gTestLaunchAtLoginError = [NSError errorWithDomain:@"Test" code:1
                                              userInfo:@{NSLocalizedDescriptionKey: @"Service unavailable"}];
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(gTestLaunchAtLoginRegisterCalls == 2 &&
           gTestLaunchAtLoginStatus == SMAppServiceStatusNotRegistered &&
           tf_setting_launch_at_login() == NO &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
-          !gSettings.launchAtLoginFeedbackLabel.hidden &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not enable Launch at Login"] &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Service unavailable"],
+          app.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          !app.launchAtLoginFeedbackLabel.hidden &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not enable Launch at Login"] &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Service unavailable"],
           "Failed enable must revert the switch and show clear inline feedback.");
     gTestLaunchAtLoginRegisterResult = YES;
     gTestLaunchAtLoginError = nil;
 
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(tf_setting_launch_at_login() == YES &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn,
+          app.launchAtLoginSwitch.state == NSControlStateValueOn,
           "Retry after failure enables Launch at Login.");
     gTestLaunchAtLoginUnregisterResult = NO;
     gTestLaunchAtLoginError = [NSError errorWithDomain:@"Test" code:2
                                              userInfo:@{NSLocalizedDescriptionKey: @"Operation not permitted"}];
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOff;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOff;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(gTestLaunchAtLoginStatus == SMAppServiceStatusEnabled &&
           tf_setting_launch_at_login() == YES &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not disable Launch at Login"] &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Operation not permitted"],
+          app.launchAtLoginSwitch.state == NSControlStateValueOn &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not disable Launch at Login"] &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Operation not permitted"],
           "Failed disable must revert the switch on and show clear inline feedback.");
     gTestLaunchAtLoginUnregisterResult = YES;
     gTestLaunchAtLoginError = nil;
@@ -1401,93 +1449,99 @@ static void test_launch_at_login_and_duplicate_warning(void) {
     reset_env();
     [TestSMAppService mainAppService].status = SMAppServiceStatusRequiresApproval;
     tf_show_settings();
-    check(gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+    app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    check(app.launchAtLoginSwitch.state == NSControlStateValueOff &&
           tf_setting_launch_at_login() == NO &&
-          !gSettings.launchAtLoginFeedbackLabel.hidden &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"] &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Login Items"],
+          !app.launchAtLoginFeedbackLabel.hidden &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"] &&
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Login Items"],
           "Requires Approval status must be reflected on load with inline guidance.");
 
-    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
-    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    app.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
     check(gTestLaunchAtLoginRegisterCalls == 1 &&
-          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          app.launchAtLoginSwitch.state == NSControlStateValueOff &&
           tf_setting_launch_at_login() == NO &&
-          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"],
+          [app.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"],
           "Registration that still requires approval must revert the switch and explain the approval step.");
 
     reset_env();
     [TestSMAppService mainAppService].status = SMAppServiceStatusEnabled;
     tf_show_settings();
-    check(gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
+    app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    check(app.launchAtLoginSwitch.state == NSControlStateValueOn &&
           tf_setting_launch_at_login() == YES &&
-          gSettings.launchAtLoginFeedbackLabel.hidden,
+          app.launchAtLoginFeedbackLabel.hidden,
           "Existing Enabled login item status must be reflected on load.");
 
     reset_env();
     tf_show_settings();
-    check(gSettings.duplicateWarningLabel.hidden, "Single running instance must not show duplicate warning.");
+    general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(general.duplicateWarningLabel.hidden, "Single running instance must not show duplicate warning.");
     gTestDuplicateInstances = 1;
     [gSettings refreshAll];
-    check(!gSettings.duplicateWarningLabel.hidden &&
-          [gSettings.duplicateWarningLabel.stringValue containsString:@"Another TinyFlow is running"] &&
-          [gSettings.duplicateWarningLabel.stringValue containsString:@"Quit duplicate copies"],
+    check(!general.duplicateWarningLabel.hidden &&
+          [general.duplicateWarningLabel.stringValue containsString:@"Another TinyFlow is running"] &&
+          [general.duplicateWarningLabel.stringValue containsString:@"Quit duplicate copies"],
           "Settings must warn when another TinyFlow instance is running.");
     gTestDuplicateInstances = 2;
     [gSettings refreshAll];
-    check(!gSettings.duplicateWarningLabel.hidden &&
-          [gSettings.duplicateWarningLabel.stringValue containsString:@"2 other TinyFlow copies"] &&
-          [gSettings.duplicateWarningLabel.stringValue containsString:@"double shortcuts"],
+    check(!general.duplicateWarningLabel.hidden &&
+          [general.duplicateWarningLabel.stringValue containsString:@"2 other TinyFlow copies"] &&
+          [general.duplicateWarningLabel.stringValue containsString:@"double shortcuts"],
           "Settings duplicate warning must report multiple other copies.");
     gTestDuplicateInstances = 0;
     [gSettings refreshAll];
-    check(gSettings.duplicateWarningLabel.hidden,
+    check(general.duplicateWarningLabel.hidden,
           "Duplicate warning hides again when no other copies are running.");
 }
 
 static void test_sound_effects_setting_ui(void) {
     reset_env();
     tf_show_settings();
-    check(gSettings.soundEffectsSwitch != nil &&
-          [gSettings.soundEffectsSwitch isKindOfClass:[NSSwitch class]],
+    TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    check(app.soundEffectsSwitch != nil &&
+          [app.soundEffectsSwitch isKindOfClass:[NSSwitch class]],
           "Settings must expose a Sound effects NSSwitch.");
-    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOff &&
+    check(app.soundEffectsSwitch.state == NSControlStateValueOff &&
           tf_setting_sound_effects() == NO,
           "Sound effects switch must default OFF.");
-    check([[gSettings.soundEffectsSwitch accessibilityLabel] isEqualToString:@"Sound effects"] &&
-          gSettings.soundEffectsSwitch.toolTip.length > 0,
+    check([[app.soundEffectsSwitch accessibilityLabel] isEqualToString:@"Sound effects"] &&
+          app.soundEffectsSwitch.toolTip.length > 0,
           "Sound effects switch must expose an accessibility label and tooltip.");
 
     NSMutableArray<NSString *> *allText = [NSMutableArray array];
-    collect_text_values(gSettings.dictationRoot, allText, YES);
+    collect_text_values(general.view, allText, YES);
+    collect_text_values(app.view, allText, YES);
     NSString *joined = [allText componentsJoinedByString:@"\n"];
-    check([joined containsString:@"Sound effects"],
-          "Sound effects row must live in the Settings controls group.");
+    check([joined containsString:@"Sounds"],
+          "Sounds row must live in the Application page.");
 
     NSUInteger promptsBefore = gPromptAXCalls + gRequestFnCalls + gRequestMicCalls;
     NSUInteger installsBefore = gInstallCalls;
-    gSettings.soundEffectsSwitch.state = NSControlStateValueOn;
-    [gSettings soundEffectsToggled:gSettings.soundEffectsSwitch];
+    app.soundEffectsSwitch.state = NSControlStateValueOn;
+    [app soundEffectsToggled:app.soundEffectsSwitch];
     check(tf_setting_sound_effects() == YES &&
           [[TestDefaults standardUserDefaults] boolForKey:@"com.tinyflow.soundEffects"] &&
-          gSettings.soundEffectsSwitch.state == NSControlStateValueOn,
+          app.soundEffectsSwitch.state == NSControlStateValueOn,
           "Toggling Sound effects ON must persist and keep the switch ON.");
     check(gPromptAXCalls + gRequestFnCalls + gRequestMicCalls == promptsBefore &&
           gInstallCalls == installsBefore,
           "Toggling Sound effects must not trigger permissions, downloads, or dictation.");
 
-    gSettings.soundEffectsSwitch.state = NSControlStateValueOff;
-    [gSettings soundEffectsToggled:gSettings.soundEffectsSwitch];
+    app.soundEffectsSwitch.state = NSControlStateValueOff;
+    [app soundEffectsToggled:app.soundEffectsSwitch];
     check(tf_setting_sound_effects() == NO &&
           ![[TestDefaults standardUserDefaults] boolForKey:@"com.tinyflow.soundEffects"] &&
-          gSettings.soundEffectsSwitch.state == NSControlStateValueOff,
+          app.soundEffectsSwitch.state == NSControlStateValueOff,
           "Toggling Sound effects OFF must persist and keep the switch OFF.");
 
     tf_set_pref_sound_effects(YES);
-    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOn,
+    check(app.soundEffectsSwitch.state == NSControlStateValueOn,
           "Programmatic sound preference change must sync the Settings switch ON.");
     tf_set_pref_sound_effects(NO);
-    check(gSettings.soundEffectsSwitch.state == NSControlStateValueOff,
+    check(app.soundEffectsSwitch.state == NSControlStateValueOff,
           "Programmatic sound preference change must sync the Settings switch OFF.");
 }
 

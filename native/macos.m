@@ -68,6 +68,7 @@ static TinyFlowToggleShortcut gToggleShortcut = { -1, 0 };
 static NSRunningApplication *gLastExternalApp = nil;
 static id gAppActivateObserver = nil;
 static id gWakeObserver = nil;
+static id gDockIconObserver = nil;
 static BOOL gAppDidFinishLaunching = NO;
 
 static TFCaptureContext *gActiveCapture = nil;
@@ -160,21 +161,6 @@ static void tf_open_privacy_pane(NSString *urlString) {
     if (url != nil) {
         [[NSWorkspace sharedWorkspace] openURL:url];
     }
-}
-
-static NSString *tf_join_context(NSString *first, NSString *second) {
-    NSString *a = [first stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *b = [second stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (a.length > 0 && b.length > 0) {
-        return [NSString stringWithFormat:@"%@\n%@", a, b];
-    }
-    if (a.length > 0) {
-        return a;
-    }
-    if (b.length > 0) {
-        return b;
-    }
-    return nil;
 }
 
 #pragma mark - Accessibility Helpers (Never Prompt)
@@ -798,10 +784,6 @@ static NSMenu *tf_build_menu(id _Nullable target, id<NSMenuDelegate> _Nullable d
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *vocabItem = [[NSMenuItem alloc] initWithTitle:@"Personal Vocabulary…" action:@selector(openVocabulary:) keyEquivalent:@""];
-    vocabItem.target = target;
-    [menu addItem:vocabItem];
-
     NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings…" action:@selector(openSettings:) keyEquivalent:@","];
     settingsItem.target = target;
     [menu addItem:settingsItem];
@@ -1236,6 +1218,15 @@ static void tf_fn_status_callback(void) {
                     tf_refresh_menu();
                 }];
 
+    gDockIconObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:TFShowDockIconPreferenceDidChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    tf_apply_dock_icon_preference();
+                }];
+
     gMenu = tf_build_menu(self, self);
 
     gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -1282,6 +1273,10 @@ static void tf_fn_status_callback(void) {
         [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:gWakeObserver];
         gWakeObserver = nil;
     }
+    if (gDockIconObserver != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:gDockIconObserver];
+        gDockIconObserver = nil;
+    }
     if (gActiveCapture != nil) {
         TFCaptureContext *active = gActiveCapture;
         gActiveCapture = nil;
@@ -1315,11 +1310,6 @@ static void tf_fn_status_callback(void) {
     tf_copy_last_transcript();
 }
 
-- (void)openVocabulary:(id)sender {
-    (void)sender;
-    tf_show_vocabulary();
-}
-
 - (void)openSettings:(id)sender {
     (void)sender;
     tf_show_settings();
@@ -1351,9 +1341,7 @@ static TFCaptureContext *tf_build_capture_context(uint64_t generation) {
     NSString *deviceUID = tf_setting_microphone_uid();
     ctx.deviceUID = deviceUID ?: @"";
 
-    NSString *vocabContext = tf_vocabulary_context(ctx.language);
-    NSString *agentContext = tf_agent_context(ctx.targetApp);
-    ctx.context = tf_join_context(vocabContext, agentContext);
+    ctx.context = tf_agent_context(ctx.targetApp);
 
     ctx.practiceReceiver = tf_capture_practice_receiver();
     return ctx;
@@ -1751,16 +1739,31 @@ void tf_relaunch_app(void) {
 
 #pragma mark - Public Native Ports (include/tinyflow.h)
 
+void tf_apply_dock_icon_preference(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ tf_apply_dock_icon_preference(); });
+        return;
+    }
+    NSApplication *app = [NSApplication sharedApplication];
+    BOOL showDockIcon = tf_setting_show_dock_icon();
+    NSApplicationActivationPolicy desired = tf_activation_policy_for_dock_icon(showDockIcon);
+    if (app.activationPolicy != desired) {
+        [app setActivationPolicy:desired];
+        if (showDockIcon) [app activate];
+    }
+}
+
 void tf_run(void) {
     @autoreleasepool {
         if (gStarted) {
             return;
         }
         gStarted = YES;
+        tf_settings_migrate_preferences();
         gAsrQueue = dispatch_queue_create("com.tinyflow.asr", DISPATCH_QUEUE_SERIAL);
 
         NSApplication *app = [NSApplication sharedApplication];
-        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [app setActivationPolicy:tf_activation_policy_for_dock_icon(tf_setting_show_dock_icon())];
         gAppDelegate = [[TFAppDelegate alloc] init];
         app.delegate = gAppDelegate;
         [app run];
@@ -1989,9 +1992,7 @@ void tf_deliver_transcript(void) {
             return;
         }
 
-        NSString *language = ctx.language.length > 0 ? ctx.language : @"en";
-        NSString *applied = tf_vocabulary_apply(ctx.pendingTranscript, language);
-        NSString *transcript = applied.length > 0 ? applied : ctx.pendingTranscript;
+        NSString *transcript = ctx.pendingTranscript;
 
         /* Practice transcripts route exclusively to the receiver captured at start. */
         if (ctx.practiceReceiver != nil) {
@@ -2003,7 +2004,6 @@ void tf_deliver_transcript(void) {
 
         /* Keep Copy Last Transcript isolated in RAM only. */
         gLastTranscript = [transcript copy];
-        tf_vocabulary_record_transcript(transcript, language);
 
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         BOOL autoPastePref = tf_setting_auto_paste();

@@ -137,8 +137,21 @@ BOOL tf_auto_paste_ax_trusted(void) { return gTestAXReady; }
 void tf_input_preferences_changed(void) {}
 void tf_relaunch_app(void) {}
 NSInteger tf_duplicate_instance_count(void) { return 0; }
-NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
-NSView *tf_agent_settings_view(void) { return [NSView new]; }
+NSString *tf_setting_language(void) { return @"en"; }
+NSString *tf_setting_microphone_uid(void) { return @""; }
+uint32_t tf_setting_dictation_key(void) { return TF_DICTATION_KEY_RIGHT_OPTION; }
+BOOL tf_setting_double_tap_enabled(void) { return YES; }
+TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return tf_toggle_shortcut_none(); }
+BOOL tf_setting_auto_paste(void) { return YES; }
+BOOL tf_setting_setup_completed(void) { return NO; }
+void tf_set_pref_language(NSString *code) { (void)code; }
+void tf_set_pref_mic(NSString *uid) { (void)uid; }
+void tf_mark_setup_done(void) {}
+void tf_settings_show_window(void) {}
+void tf_settings_refresh_all(void) {}
+void tf_settings_refresh_permissions(void) {}
+void tf_settings_refresh_language_controls(BOOL reloadMenu) { (void)reloadMenu; }
+void tf_settings_refresh_live_status(void) {}
 
 // The UI is compiled directly into this test without the model installer.
 NSArray<NSDictionary<NSString *, id> *> *tf_model_languages(void) {

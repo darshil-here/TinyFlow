@@ -1,0 +1,665 @@
+#import <ApplicationServices/ApplicationServices.h>
+#import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#import <objc/runtime.h>
+
+#include "tinyflow-ui.h"
+#include "tinyflow-models.h"
+
+/*
+ * Permission-free tests for the redesigned Settings shell:
+ * - Sidebar pages, keyboard loop, Cmd+K search focus
+ * - Cross-page search registry, grouped results, navigation/flash, clear
+ * - Static English interface language row (no dropdown)
+ * - Dock icon default/toggle, preference notification, activation policy helper
+ * - Existing General/Audio/History/Cleanup/Application/Integrations controls
+ * - Vocabulary absent from pages, search, and menus
+ */
+
+static BOOL gTestAXReady = NO;
+static BOOL gTestAXTrusted = NO;
+static BOOL gTestFnReady = NO;
+static BOOL gTestFnListenGranted = NO;
+static AVAuthorizationStatus gTestMicStatus = AVAuthorizationStatusAuthorized;
+static BOOL gTestMicRequestGrant = NO;
+static NSUInteger gPromptAXCalls = 0;
+static NSUInteger gRequestFnCalls = 0;
+static NSUInteger gRequestMicCalls = 0;
+static NSUInteger gInputPrefsChangedCalls = 0;
+static NSUInteger gRelaunchCalls = 0;
+static NSUInteger gWindowShowCalls = 0;
+static BOOL gTestSettingsVisible = NO;
+static BOOL gTestModelInstalled = NO;
+static NSUInteger gInstallCalls = 0;
+static BOOL gTestHasLastTranscript = NO;
+static NSUInteger gTestCopyLastCalls = 0;
+static NSUInteger gTestApplyDockIconCalls = 0;
+static BOOL gTestToggleRegisterSucceeds = YES;
+static BOOL gTestToggleRegistered = NO;
+static NSUInteger gTestToggleRegisterCalls = 0;
+static NSString *gTestToggleError = nil;
+static SMAppServiceStatus gTestLaunchAtLoginStatus = SMAppServiceStatusNotRegistered;
+static BOOL gTestLaunchAtLoginRegisterResult = YES;
+static BOOL gTestLaunchAtLoginUnregisterResult = YES;
+static NSUInteger gTestLaunchAtLoginRegisterCalls = 0;
+static NSUInteger gTestLaunchAtLoginUnregisterCalls = 0;
+
+@interface TestDefaults : NSObject
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *store;
++ (instancetype)standardUserDefaults;
+- (void)reset;
+- (nullable id)objectForKey:(NSString *)key;
+- (nullable NSString *)stringForKey:(NSString *)key;
+- (nullable NSDictionary *)dictionaryForKey:(NSString *)key;
+- (BOOL)boolForKey:(NSString *)key;
+- (NSInteger)integerForKey:(NSString *)key;
+- (void)setObject:(nullable id)value forKey:(NSString *)key;
+- (void)setBool:(BOOL)value forKey:(NSString *)key;
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key;
+- (void)removeObjectForKey:(NSString *)key;
+@end
+
+static TestDefaults *gTestDefaults = nil;
+
+@implementation TestDefaults
++ (instancetype)standardUserDefaults {
+    if (gTestDefaults == nil) {
+        gTestDefaults = [[TestDefaults alloc] init];
+        gTestDefaults.store = [NSMutableDictionary dictionary];
+    }
+    return gTestDefaults;
+}
+- (void)reset { [self.store removeAllObjects]; }
+- (nullable id)objectForKey:(NSString *)key { return self.store[key]; }
+- (nullable NSString *)stringForKey:(NSString *)key {
+    id v = self.store[key];
+    return [v isKindOfClass:[NSString class]] ? (NSString *)v : nil;
+}
+- (nullable NSDictionary *)dictionaryForKey:(NSString *)key {
+    id v = self.store[key];
+    return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
+}
+- (BOOL)boolForKey:(NSString *)key {
+    id v = self.store[key];
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+}
+- (NSInteger)integerForKey:(NSString *)key {
+    id v = self.store[key];
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+- (void)setObject:(nullable id)value forKey:(NSString *)key {
+    if (value == nil) [self.store removeObjectForKey:key];
+    else self.store[key] = value;
+}
+- (void)setBool:(BOOL)value forKey:(NSString *)key { self.store[key] = @(value); }
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key { self.store[key] = @(value); }
+- (void)removeObjectForKey:(NSString *)key { [self.store removeObjectForKey:key]; }
+@end
+
+@interface TestCaptureDevice : NSObject
++ (AVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)mediaType;
++ (void)requestAccessForMediaType:(AVMediaType)mediaType completionHandler:(void (^)(BOOL granted))handler;
+@end
+
+@implementation TestCaptureDevice
++ (AVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)mediaType {
+    (void)mediaType;
+    return gTestMicStatus;
+}
++ (void)requestAccessForMediaType:(AVMediaType)mediaType completionHandler:(void (^)(BOOL granted))handler {
+    (void)mediaType;
+    gRequestMicCalls++;
+    if (gTestMicRequestGrant) gTestMicStatus = AVAuthorizationStatusAuthorized;
+    if (handler != nil) handler(gTestMicRequestGrant);
+}
+@end
+
+@interface TestSMAppService : NSObject
+@property (nonatomic, assign) SMAppServiceStatus status;
++ (instancetype)mainAppService;
+- (BOOL)registerAndReturnError:(NSError **)error;
+- (BOOL)unregisterAndReturnError:(NSError **)error;
+@end
+
+@implementation TestSMAppService
++ (instancetype)mainAppService {
+    static TestSMAppService *service = nil;
+    if (service == nil) {
+        service = [TestSMAppService new];
+        service.status = SMAppServiceStatusNotRegistered;
+    }
+    return service;
+}
+- (BOOL)registerAndReturnError:(NSError **)error {
+    gTestLaunchAtLoginRegisterCalls++;
+    if (!gTestLaunchAtLoginRegisterResult) {
+        if (error != NULL) *error = [NSError errorWithDomain:@"Test" code:1
+                                                   userInfo:@{NSLocalizedDescriptionKey: @"Service unavailable"}];
+        return NO;
+    }
+    if (self.status != SMAppServiceStatusRequiresApproval) self.status = SMAppServiceStatusEnabled;
+    gTestLaunchAtLoginStatus = self.status;
+    return YES;
+}
+- (BOOL)unregisterAndReturnError:(NSError **)error {
+    gTestLaunchAtLoginUnregisterCalls++;
+    if (!gTestLaunchAtLoginUnregisterResult) {
+        if (error != NULL) *error = [NSError errorWithDomain:@"Test" code:2
+                                                   userInfo:@{NSLocalizedDescriptionKey: @"Operation not permitted"}];
+        return NO;
+    }
+    self.status = SMAppServiceStatusNotRegistered;
+    gTestLaunchAtLoginStatus = self.status;
+    return YES;
+}
+@end
+
+@interface TestWorkspaceProxy : NSObject
++ (instancetype)sharedWorkspace;
+- (BOOL)openURL:(NSURL *)url;
+- (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs;
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier;
+- (NSNotificationCenter *)notificationCenter;
+@property (nonatomic, readonly) BOOL accessibilityDisplayShouldReduceTransparency;
+@property (nonatomic, readonly) BOOL accessibilityDisplayShouldIncreaseContrast;
+@property (nonatomic, readonly) BOOL accessibilityDisplayShouldReduceMotion;
+@end
+
+@implementation TestWorkspaceProxy
++ (instancetype)sharedWorkspace {
+    static TestWorkspaceProxy *proxy = nil;
+    if (proxy == nil) proxy = [TestWorkspaceProxy new];
+    return proxy;
+}
+- (BOOL)openURL:(NSURL *)url { (void)url; return YES; }
+- (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs { (void)fileURLs; }
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier {
+    (void)bundleIdentifier;
+    return nil;
+}
+- (NSNotificationCenter *)notificationCenter {
+    return [NSWorkspace sharedWorkspace].notificationCenter;
+}
+- (BOOL)accessibilityDisplayShouldReduceTransparency {
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceTransparency;
+}
+- (BOOL)accessibilityDisplayShouldIncreaseContrast {
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldIncreaseContrast;
+}
+- (BOOL)accessibilityDisplayShouldReduceMotion {
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+}
+@end
+
+NSArray<NSDictionary<NSString *, id> *> *tf_model_languages(void) {
+    return @[
+        @{@"code": @"en", @"name": @"English", @"bytes": @10000000},
+        @{@"code": @"zh-Hant", @"name": @"Chinese (Traditional)", @"bytes": @42000000},
+    ];
+}
+
+NSString *tf_model_canonical_language(NSString *code) {
+    return [code caseInsensitiveCompare:@"zh-Hant"] == NSOrderedSame && code != nil ? @"zh-Hant" : @"en";
+}
+
+NSURL *tf_model_url_for_language(NSString *code) {
+    if ([code isEqualToString:@"en"]) return [NSURL fileURLWithPath:@"/mock/model"];
+    if (gTestModelInstalled && [code isEqualToString:@"zh-Hant"]) return [NSURL fileURLWithPath:@"/mock/model"];
+    return nil;
+}
+
+void tf_model_install_language(NSString *code, void (^progress)(double), void (^completion)(NSError *)) {
+    (void)code;
+    (void)progress;
+    gInstallCalls++;
+    if (completion != nil) completion(nil);
+}
+
+void tf_model_migrate_legacy_default(void) {}
+
+NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) {
+    return @[@{ @"uid": @"builtin", @"name": @"MacBook Microphone" }];
+}
+
+NSString *tf_bundle_version_label(void) { return @"0.2.0 (6)"; }
+NSString *tf_diagnostics_text(void) { return @"TinyFlow 0.2.0 (6)"; }
+BOOL tf_copy_diagnostics_text(void) { return YES; }
+BOOL tf_has_last_transcript(void) { return gTestHasLastTranscript; }
+BOOL tf_copy_last_transcript(void) {
+    gTestCopyLastCalls++;
+    return gTestHasLastTranscript;
+}
+void tf_request_dictation_toggle(void) {}
+void tf_request_fn_access(void) { gRequestFnCalls++; }
+BOOL tf_fn_access_ready(void) { return gTestFnReady; }
+BOOL tf_fn_listen_access_granted(void) { return gTestFnListenGranted; }
+BOOL tf_toggle_shortcut_try_register(int32_t keycode, uint32_t modifiers, NSString * _Nullable * _Nullable errorMessage) {
+    gTestToggleRegisterCalls++;
+    (void)modifiers;
+    if (!gTestToggleRegisterSucceeds) {
+        if (errorMessage != NULL) *errorMessage = gTestToggleError ?: @"Shortcut unavailable.";
+        return NO;
+    }
+    gTestToggleRegistered = (keycode >= 0);
+    gTestToggleError = nil;
+    return YES;
+}
+BOOL tf_toggle_shortcut_registered(void) { return gTestToggleRegistered; }
+NSString * _Nullable tf_toggle_shortcut_error_message(void) { return gTestToggleError; }
+BOOL tf_auto_paste_access_ready(void) { return gTestAXReady; }
+BOOL tf_auto_paste_ax_trusted(void) { return gTestAXTrusted; }
+void tf_prompt_accessibility(void) { gPromptAXCalls++; }
+void tf_input_preferences_changed(void) { gInputPrefsChangedCalls++; }
+void tf_relaunch_app(void) { gRelaunchCalls++; }
+NSInteger tf_duplicate_instance_count(void) { return 0; }
+void tf_apply_dock_icon_preference(void) { gTestApplyDockIconCalls++; }
+
+static void test_noop_make_key(id self, SEL _cmd, id sender) {
+    (void)self; (void)_cmd; (void)sender;
+    gWindowShowCalls++;
+}
+static void test_noop_activate(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+}
+
+#define NSUserDefaults TestDefaults
+#define AVCaptureDevice TestCaptureDevice
+#define NSWorkspace TestWorkspaceProxy
+#define SMAppService TestSMAppService
+#import "../native/settings_prefs.m"
+#import "../native/settings_ui.m"
+#import "../native/agents.m"
+#import "../native/settings_general.m"
+#import "../native/settings_audio.m"
+#import "../native/settings_history.m"
+#import "../native/settings_cleanup.m"
+#import "../native/settings_application.m"
+#import "../native/settings_integrations.m"
+#import "../native/settings.m"
+#import "../native/interface.m"
+#undef SMAppService
+#undef NSWorkspace
+#undef AVCaptureDevice
+#undef NSUserDefaults
+
+static void check(BOOL condition, const char *message) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static BOOL test_settings_is_visible(NSWindow *window, SEL command) {
+    (void)command;
+    return (window == gSettings.window && gTestSettingsVisible);
+}
+
+static void reset_env(void) {
+    [[TestDefaults standardUserDefaults] reset];
+    gTestAXReady = NO;
+    gTestAXTrusted = NO;
+    gTestFnReady = NO;
+    gTestFnListenGranted = NO;
+    gTestMicStatus = AVAuthorizationStatusAuthorized;
+    gTestMicRequestGrant = NO;
+    gPromptAXCalls = 0;
+    gRequestFnCalls = 0;
+    gRequestMicCalls = 0;
+    gInputPrefsChangedCalls = 0;
+    gRelaunchCalls = 0;
+    gWindowShowCalls = 0;
+    gTestSettingsVisible = NO;
+    gTestModelInstalled = NO;
+    gInstallCalls = 0;
+    gTestHasLastTranscript = NO;
+    gTestCopyLastCalls = 0;
+    gTestApplyDockIconCalls = 0;
+    gTestToggleRegisterSucceeds = YES;
+    gTestToggleRegistered = NO;
+    gTestToggleRegisterCalls = 0;
+    gTestToggleError = nil;
+    gTestLaunchAtLoginStatus = SMAppServiceStatusNotRegistered;
+    gTestLaunchAtLoginRegisterResult = YES;
+    gTestLaunchAtLoginUnregisterResult = YES;
+    gTestLaunchAtLoginRegisterCalls = 0;
+    gTestLaunchAtLoginUnregisterCalls = 0;
+    [TestSMAppService mainAppService].status = SMAppServiceStatusNotRegistered;
+    gLanguageCandidate = nil;
+    gLanguageDownloading = NO;
+    gLanguageProgress = -1;
+    gLanguageError = nil;
+    gSettings = nil;
+}
+
+static void collect_text_values(NSView *view, NSMutableArray<NSString *> *out) {
+    if ([view isKindOfClass:[NSTextField class]]) {
+        NSString *s = ((NSTextField *)view).stringValue;
+        if (s.length > 0) [out addObject:s];
+    } else if ([view isKindOfClass:[NSButton class]]) {
+        NSString *t = ((NSButton *)view).title;
+        if (t.length > 0) [out addObject:t];
+    }
+    for (NSView *sub in view.subviews) collect_text_values(sub, out);
+}
+
+static BOOL view_tree_contains(NSView *root, NSView *target) {
+    if (root == target) return YES;
+    for (NSView *sub in root.subviews) {
+        if (view_tree_contains(sub, target)) return YES;
+    }
+    return NO;
+}
+
+static BOOL view_tree_contains_class(NSView *root, Class cls) {
+    if ([root isKindOfClass:cls]) return YES;
+    for (NSView *sub in root.subviews) {
+        if (view_tree_contains_class(sub, cls)) return YES;
+    }
+    return NO;
+}
+
+static TFSettingSearchEntry *find_entry(TFSettingSearchRegistry *registry, NSString *pageId, NSString *title) {
+    for (TFSettingSearchEntry *entry in [registry entries]) {
+        if ([entry.pageId isEqualToString:pageId] && [entry.title isEqualToString:title]) return entry;
+    }
+    return nil;
+}
+
+static void test_shell_pages_search_and_static_english(void) {
+    reset_env();
+    tf_show_settings();
+    check(gSettings != nil, "Settings controller must initialize.");
+    NSRect contentRect = [gSettings.window contentRectForFrameRect:gSettings.window.frame];
+    check(NSWidth(contentRect) == 900.0 && NSHeight(contentRect) == 640.0,
+          "Settings window must start at 900x640.");
+    check((gSettings.window.styleMask & NSWindowStyleMaskResizable) != 0 &&
+          gSettings.window.minSize.width == 760.0 && gSettings.window.minSize.height == 520.0,
+          "Settings window must be resizable with a reasonable minimum size.");
+
+    NSArray<TFSettingPageController *> *pages = gSettings.pageControllers;
+    check(pages.count == 6, "Settings sidebar must have 6 pages.");
+    NSArray<NSString *> *titles = @[@"General", @"Audio", @"History", @"Cleanup", @"Application", @"Integrations"];
+    for (NSUInteger i = 0; i < pages.count; i++) {
+        check([pages[i].title isEqualToString:titles[i]], "Sidebar pages must be in the expected order.");
+        check(![pages[i].title isEqualToString:@"Vocabulary"], "Settings must not contain a Vocabulary page.");
+    }
+    check(gSettings.pageTable.numberOfRows == 6, "Sidebar table must show all six pages.");
+    check([gSettings.selectedPageId isEqualToString:@"general"], "General page must be selected by default.");
+    check(gSettings.window.initialFirstResponder == gSettings.searchField &&
+          gSettings.searchField.nextKeyView == gSettings.pageTable &&
+          gSettings.pageTable.nextKeyView == gSettings.footerMenuButton,
+          "Keyboard loop must start at Search and traverse sidebar controls.");
+
+    // Closed keyboard loop.
+    NSView *cursor = gSettings.searchField;
+    BOOL looped = NO;
+    for (NSUInteger i = 0; i < 100; i++) {
+        cursor = cursor.nextKeyView;
+        if (cursor == nil) break;
+        if (cursor == gSettings.searchField) { looped = YES; break; }
+    }
+    check(looped, "Settings key-view loop must close back to Search.");
+
+    // Cmd+K focuses search.
+    [gSettings.window makeFirstResponder:gSettings.pageTable];
+    NSEvent *cmdK = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:NSZeroPoint
+                                modifierFlags:NSEventModifierFlagCommand
+                                    timestamp:0
+                                 windowNumber:gSettings.window.windowNumber
+                                      context:nil
+                                   characters:@"k"
+                  charactersIgnoringModifiers:@"k"
+                                   isARepeat:NO
+                                     keyCode:kVK_ANSI_K];
+    check([gSettings.window performKeyEquivalent:cmdK] &&
+          (gSettings.window.firstResponder == gSettings.searchField ||
+           [gSettings.searchField currentEditor] != nil),
+          "Cmd+K must focus the Settings search field.");
+
+    // Search across all pages with grouped results and navigation/flash.
+    check(gSettings.registry.entries.count >= 20,
+          "Search registry must contain rows from all settings pages.");
+    for (NSString *pageId in @[@"general", @"audio", @"history", @"cleanup", @"application", @"integrations"]) {
+        check([[gSettings.registry entriesForPageId:pageId] count] > 0,
+              "Every sidebar page must register searchable rows.");
+    }
+
+    [gSettings updateSearchQuery:@"dock"];
+    check(gSettings.searchResultEntries.count >= 1, "Search for dock must find results.");
+    TFSettingSearchEntry *dockEntry = nil;
+    for (TFSettingSearchEntry *entry in gSettings.searchResultEntries) {
+        if ([entry.title isEqualToString:@"Show Dock icon"]) dockEntry = entry;
+    }
+    check(dockEntry != nil && [dockEntry.pageId isEqualToString:@"application"] &&
+          dockEntry.rowView != nil,
+          "Search for dock must find the Show Dock icon row on the Application page.");
+    check(gSettings.searchResultRowViews.count == gSettings.searchResultEntries.count,
+          "Search results must build one clickable row per entry.");
+    check(gSettings.searchEmptyStateView == nil, "Nonempty search must not show the empty state.");
+
+    NSView *targetRow = dockEntry.rowView;
+    [gSettings activateSearchEntry:dockEntry];
+    check([gSettings.selectedPageId isEqualToString:@"application"] &&
+          [gSettings.searchQuery isEqualToString:@""] &&
+          gSettings.searchField.stringValue.length == 0 &&
+          gSettings.lastHighlightedRowView == targetRow &&
+          gSettings.pageTable.selectedRow == 4,
+          "Activating a result must navigate to its page, clear search, select the sidebar row, and flash the row.");
+
+    [gSettings updateSearchQuery:@"microphone"];
+    NSMutableSet<NSString *> *microphonePages = [NSMutableSet set];
+    for (TFSettingSearchEntry *entry in gSettings.searchResultEntries) {
+        [microphonePages addObject:entry.pageId];
+    }
+    check([microphonePages containsObject:@"audio"] && [microphonePages containsObject:@"general"],
+          "Search must match rows across pages (Audio microphone and General permissions).");
+    [gSettings updateSearchQuery:@"zzzz-no-such-setting"];
+    check(gSettings.searchResultEntries.count == 0 && gSettings.searchEmptyStateView != nil,
+          "Empty search must show the empty-state card.");
+    [gSettings updateSearchQuery:@""];
+    check([gSettings.selectedPageId isEqualToString:@"application"] &&
+          view_tree_contains(gSettings.currentContentRootView, [gSettings pageWithId:@"application"].view),
+          "Clearing search must return to the selected page.");
+
+    // Static English interface language row (no dropdown).
+    TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    check(app != nil && [app.interfaceLanguageValueLabel.stringValue isEqualToString:@"English"],
+          "Application page must show static English interface language.");
+    [gSettings updateSearchQuery:@"interface language"];
+    TFSettingSearchEntry *languageEntry = nil;
+    for (TFSettingSearchEntry *entry in gSettings.searchResultEntries) {
+        if ([entry.title isEqualToString:@"Interface language"]) languageEntry = entry;
+    }
+    check(languageEntry != nil && [languageEntry.pageId isEqualToString:@"application"],
+          "Interface language row must be searchable.");
+    check(!view_tree_contains_class(languageEntry.rowView, [NSPopUpButton class]),
+          "Interface language row must be a static value, not a dropdown.");
+    [gSettings updateSearchQuery:@""];
+
+    // Vocabulary must be absent from all pages, search, and menus.
+    NSMutableArray<NSString *> *allText = [NSMutableArray array];
+    for (TFSettingPageController *page in gSettings.pageControllers) collect_text_values(page.view, allText);
+    collect_text_values(gSettings.window.contentView, allText);
+    for (NSString *text in allText) {
+        check([text rangeOfString:@"vocabulary" options:NSCaseInsensitiveSearch].location == NSNotFound,
+              "Vocabulary must not appear in Settings UI text.");
+    }
+    for (TFSettingSearchEntry *entry in gSettings.registry.entries) {
+        check([entry.title rangeOfString:@"vocabulary" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+              [entry.subtitle rangeOfString:@"vocabulary" options:NSCaseInsensitiveSearch].location == NSNotFound,
+              "Vocabulary must not appear in search results.");
+    }
+    for (NSMenuItem *item in [gSettings buildMoreMenu].itemArray) {
+        check([item.title rangeOfString:@"vocabulary" options:NSCaseInsensitiveSearch].location == NSNotFound,
+              "Vocabulary must not appear in the Settings menu.");
+    }
+}
+
+static void test_dock_icon_and_pages(void) {
+    reset_env();
+    tf_show_settings();
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    TFSettingsAudioPage *audio = (TFSettingsAudioPage *)[gSettings pageWithId:@"audio"];
+    TFSettingsHistoryPage *history = (TFSettingsHistoryPage *)[gSettings pageWithId:@"history"];
+    TFSettingsCleanupPage *cleanup = (TFSettingsCleanupPage *)[gSettings pageWithId:@"cleanup"];
+    TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    TFSettingsIntegrationsPage *integrations = (TFSettingsIntegrationsPage *)[gSettings pageWithId:@"integrations"];
+
+    // Dock icon default ON and live toggle.
+    check(tf_setting_show_dock_icon() == YES, "Show Dock icon must default ON.");
+    check(app.showDockIconSwitch.state == NSControlStateValueOn,
+          "Show Dock icon switch must reflect default ON.");
+    app.showDockIconSwitch.state = NSControlStateValueOff;
+    [app showDockIconToggled:app.showDockIconSwitch];
+    check(tf_setting_show_dock_icon() == NO && gTestApplyDockIconCalls == 1 &&
+          app.showDockIconSwitch.state == NSControlStateValueOff,
+          "Turning Show Dock icon OFF must persist and apply live.");
+    app.showDockIconSwitch.state = NSControlStateValueOn;
+    [app showDockIconToggled:app.showDockIconSwitch];
+    check(tf_setting_show_dock_icon() == YES && gTestApplyDockIconCalls == 2 &&
+          app.showDockIconSwitch.state == NSControlStateValueOn,
+          "Turning Show Dock icon ON must persist and apply live.");
+
+    __block NSUInteger dockNotifications = 0;
+    id observer = [[NSNotificationCenter defaultCenter]
+        addObserverForName:TFShowDockIconPreferenceDidChangeNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    dockNotifications++;
+                }];
+    tf_set_pref_show_dock_icon(NO);
+    tf_set_pref_show_dock_icon(YES);
+    check(dockNotifications == 2, "Dock preference changes must post change notifications.");
+    [[NSNotificationCenter defaultCenter] removeObserver:observer];
+    check(tf_activation_policy_for_dock_icon(YES) == NSApplicationActivationPolicyRegular &&
+          tf_activation_policy_for_dock_icon(NO) == NSApplicationActivationPolicyAccessory,
+          "Activation policy helper must map Dock ON/OFF to Regular/Accessory.");
+
+    // General page defaults and controls.
+    check(general.languagePopup.numberOfItems == 2, "General language picker must list model variants.");
+    check([general.languageStatusLabel.stringValue containsString:@"Installed"],
+          "General speech model row must show installed status/size.");
+    check([general.shortcutKeyPopup.titleOfSelectedItem containsString:@"Option"] &&
+          [general.shortcutSidePopup.titleOfSelectedItem isEqualToString:@"Right"] &&
+          [general.shortcutModePopup.titleOfSelectedItem isEqualToString:@"Hold or double-tap"],
+          "General shortcut controls must show Option + Right + Hold or double-tap defaults.");
+    check(general.autoPasteSwitch.state == NSControlStateValueOn,
+          "General Auto-paste switch must default ON.");
+    check([general.shortcutKeycaps.accessibilityLabel isEqualToString:@"No toggle shortcut set"] &&
+          general.toggleShortcutClearButton.hidden,
+          "General toggle shortcut must default unset.");
+    check(!general.lastCopyButton.enabled, "Copy Last must be disabled with no transcript.");
+    gTestHasLastTranscript = YES;
+    [general refreshLiveStatus];
+    check(general.lastCopyButton.enabled, "Copy Last must enable when a transcript exists.");
+    [general.shortcutKeyPopup selectItemWithTitle:@"Off"];
+    [general shortcutKeyChanged:general.shortcutKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_OFF &&
+          tf_setting_shortcut_key_family() == TFShortcutKeyFamilyOff,
+          "General key selector must wire to new and legacy shortcut prefs.");
+    [general.shortcutModePopup selectItemWithTitle:@"Hold"];
+    [general shortcutModeChanged:general.shortcutModePopup];
+    check(tf_setting_double_tap_enabled() == NO &&
+          tf_setting_shortcut_mode() == TFShortcutModeHold,
+          "General activation selector must wire to shortcut mode prefs.");
+
+    // Audio page.
+    check(audio.microphonePopup.numberOfItems >= 2 &&
+          [audio.microphonePopup.titleOfSelectedItem isEqualToString:@"System Default"],
+          "Audio microphone picker must list System Default and devices.");
+    check(audio.turnOffMicSwitch.state == NSControlStateValueOn &&
+          audio.preferBuiltinMicSwitch.state == NSControlStateValueOn &&
+          [audio.otherAudioActionPopup.titleOfSelectedItem isEqualToString:@"Do Nothing"],
+          "Audio page controls must reflect new defaults.");
+    [audio.microphonePopup selectItemWithTitle:@"MacBook Microphone"];
+    [audio microphoneChanged:audio.microphonePopup];
+    check([tf_setting_microphone_uid() isEqualToString:@"builtin"],
+          "Audio microphone selection must persist the device UID.");
+    audio.turnOffMicSwitch.state = NSControlStateValueOff;
+    [audio turnOffMicToggled:audio.turnOffMicSwitch];
+    check(tf_setting_turn_off_mic_when_not_dictating() == NO,
+          "Audio turn-off mic switch must persist.");
+    [audio.otherAudioActionPopup selectItemWithTitle:@"Mute"];
+    [audio otherAudioActionChanged:audio.otherAudioActionPopup];
+    check(tf_setting_other_audio_action() == TFOtherAudioActionMute,
+          "Audio other-audio popup must persist Mute.");
+    [audio.otherAudioActionPopup selectItemWithTitle:@"Lower Volume"];
+    [audio otherAudioActionChanged:audio.otherAudioActionPopup];
+    check(tf_setting_other_audio_action() == TFOtherAudioActionLowerVolume,
+          "Audio other-audio popup must persist Lower Volume.");
+
+    // History page.
+    check([history.retentionPopup.titleOfSelectedItem isEqualToString:@"7 days"] &&
+          history.keepRecordingsSwitch.state == NSControlStateValueOff,
+          "History page must reflect default retention 7 days and keep recordings OFF.");
+    check(history.emptyStateLabel.stringValue.length > 0,
+          "History page must show an empty state.");
+    [history.retentionPopup selectItemWithTitle:@"30 days"];
+    [history retentionChanged:history.retentionPopup];
+    check(tf_setting_history_retention_days() == 30,
+          "History retention popup must persist 30 days.");
+    history.keepRecordingsSwitch.state = NSControlStateValueOn;
+    [history keepRecordingsToggled:history.keepRecordingsSwitch];
+    check(tf_setting_history_keep_recordings() == YES,
+          "History keep recordings switch must persist.");
+    [history clearHistoryClicked:nil];
+    check(!history.clearStatusLabel.hidden, "History Clear button must show status feedback.");
+
+    // Cleanup page.
+    check(cleanup.cleanupEnabledSwitch.state == NSControlStateValueOn,
+          "Cleanup master toggle must default ON.");
+    cleanup.cleanupEnabledSwitch.state = NSControlStateValueOff;
+    [cleanup cleanupToggled:cleanup.cleanupEnabledSwitch];
+    check(tf_setting_cleanup_enabled() == NO,
+          "Cleanup master toggle must persist.");
+
+    // Application page.
+    check(app.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          app.showDockIconSwitch.state == NSControlStateValueOn &&
+          app.soundEffectsSwitch.state == NSControlStateValueOff &&
+          [app.interfaceLanguageValueLabel.stringValue isEqualToString:@"English"] &&
+          [app.updateChannelPopup.titleOfSelectedItem isEqualToString:@"Stable"],
+          "Application page must reflect startup, sound, English-only language, and Stable defaults.");
+    app.soundEffectsSwitch.state = NSControlStateValueOn;
+    [app soundEffectsToggled:app.soundEffectsSwitch];
+    check(tf_setting_sound_effects() == YES, "Application Sounds switch must persist.");
+    [app.updateChannelPopup selectItemWithTitle:@"Beta"];
+    [app updateChannelChanged:app.updateChannelPopup];
+    check(tf_setting_update_channel() == TFUpdateChannelBeta,
+          "Application update channel popup must persist Beta.");
+    app.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [app launchAtLoginToggled:app.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginRegisterCalls == 1 && tf_setting_launch_at_login() == YES,
+          "Application Launch at Login must register and persist.");
+
+    // Integrations page embeds Coding & Agent Context.
+    check(integrations.agentsView != nil && integrations.agentsView.superview != nil,
+          "Integrations page must embed the Coding & Agent Context view.");
+    TFSettingSearchEntry *agentEntry = find_entry(gSettings.registry, @"integrations", @"Coding & Agent Context");
+    check(agentEntry != nil, "Integrations context row must be searchable.");
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Method mMakeKey = class_getInstanceMethod([NSWindow class], @selector(makeKeyAndOrderFront:));
+        if (mMakeKey != NULL) method_setImplementation(mMakeKey, (IMP)test_noop_make_key);
+        Method mVisible = class_getInstanceMethod([NSWindow class], @selector(isVisible));
+        if (mVisible != NULL) method_setImplementation(mVisible, (IMP)test_settings_is_visible);
+        Method mActivate = class_getInstanceMethod([NSApplication class], @selector(activate));
+        if (mActivate != NULL) method_setImplementation(mActivate, (IMP)test_noop_activate);
+
+        test_shell_pages_search_and_static_english();
+        test_dock_icon_and_pages();
+        puts("Settings shell, sidebar, search, static English, dock icon, and page controls tests passed.");
+    }
+    return EXIT_SUCCESS;
+}

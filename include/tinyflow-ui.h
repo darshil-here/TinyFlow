@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 
 #include "tinyflow.h"
+#include "tinyflow-settings.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -75,14 +76,6 @@ void tf_asr_stream_free(tf_asr_stream * _Nullable stream);
 void tf_update_live_preview(NSString * _Nullable committed, NSString * _Nullable partial);
 
 // Window and settings implementation.
-NSString *tf_setting_language(void);
-NSString *tf_setting_microphone_uid(void);
-uint32_t tf_setting_dictation_key(void);
-BOOL tf_setting_double_tap_enabled(void);
-TinyFlowToggleShortcut tf_setting_toggle_shortcut(void);
-BOOL tf_setting_auto_paste(void);
-BOOL tf_setting_launch_at_login(void);
-BOOL tf_setting_sound_effects(void);
 NSInteger tf_duplicate_instance_count(void);
 void tf_show_settings(void);
 void tf_show_setup(void);
@@ -128,13 +121,8 @@ BOOL tf_auto_paste_ax_trusted(void);
 void tf_input_preferences_changed(void);
 void tf_relaunch_app(void);
 
-// Vocabulary and optional per-app context settings.
-void tf_show_vocabulary(void);
-NSView *tf_vocabulary_settings_view(void);
+// Optional per-app context settings.
 NSView *tf_agent_settings_view(void);
-NSString *tf_vocabulary_context(NSString *language);
-NSString *tf_vocabulary_apply(NSString *text, NSString *language);
-void tf_vocabulary_record_transcript(NSString *text, NSString *language);
 NSString *tf_agent_context(NSRunningApplication * _Nullable application);
 
 NS_ASSUME_NONNULL_END

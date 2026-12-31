@@ -156,6 +156,18 @@ if [[ -e "$resources/en.bin" || -L "$resources/en.bin" ]]; then
     exit 1
 fi
 
+echo "Checking Personal Vocabulary removal..."
+if [[ -e "$root/native/vocabulary.m" ]]; then
+    echo "FAIL: native/vocabulary.m must not exist." >&2
+    exit 1
+fi
+if grep -R -n -E 'tf_show_vocabulary|tf_vocabulary_settings_view|tf_vocabulary_context|tf_vocabulary_apply|tf_vocabulary_record_transcript|openVocabulary|Personal Vocabulary' \
+    "$root/native" "$root/include" "$root/tests" \
+    --include='*.m' --include='*.h' --include='*.c' 2>/dev/null; then
+    echo "FAIL: dead Personal Vocabulary references remain in source or tests." >&2
+    exit 1
+fi
+
 model="${TINYFLOW_TEST_MODEL:-$root/.build/tinyasr/en.bin}"
 if [[ ! -s "$model" ]]; then
     echo "FAIL: cached test model not found: $model (run scripts/fetch-tinyasr.sh .build/tinyasr)" >&2
@@ -367,6 +379,21 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -framework ServiceManagement -o "$tmp/permissions"
 "$tmp/permissions"
 
+echo "Running settings preference defaults, migration, cleanup, and dock policy test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" "$root/tests/settings-prefs.m" "$root/native/shortcuts.m" \
+    -framework AppKit -framework Foundation -framework Carbon \
+    -o "$tmp/settings-prefs"
+"$tmp/settings-prefs"
+
+echo "Running settings shell, search, static English, dock icon, and page controls test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" "$root/tests/settings-shell.m" "$root/native/shortcuts.m" \
+    -framework AppKit -framework AVFoundation -framework ApplicationServices \
+    -framework Carbon -framework QuartzCore -framework Foundation \
+    -framework ServiceManagement -o "$tmp/settings-shell"
+"$tmp/settings-shell"
+
 echo "Running permissions paste-dispatch and shortcut fallback test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" -I "$root/native" \
@@ -424,4 +451,4 @@ if [[ -f "$sums" ]]; then
 fi
 
 echo "PASS: TinyFlow $version ($build_version) permission-free smoke test succeeded."
-echo "Note: physical modifier hold/double-tap, live Carbon shortcut conflicts, and live synthetic Cmd+V auto-paste are not exercised by smoke.sh."
+echo "Note: physical modifier hold/double-tap, live Carbon shortcut conflicts, live Dock activation-policy switching, and live synthetic Cmd+V auto-paste are not exercised by smoke.sh."
