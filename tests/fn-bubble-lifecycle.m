@@ -52,6 +52,7 @@ static NSUInteger gTestPreloadCalls = 0;
 static NSString *gTestPreloadPath = nil;
 static dispatch_semaphore_t gTestPreloadGate = nil;
 static BOOL gTestSoundEffects = NO;
+static BOOL gTestCleanupEnabled = YES;
 static NSUInteger gTestSoundPlayCalls = 0;
 static NSUInteger gTestSoundStopCalls = 0;
 static NSString *gTestLastSoundName = nil;
@@ -323,6 +324,7 @@ TFShortcutMode tf_setting_shortcut_mode(void) { return gTestShortcutMode; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return gTestSoundEffects; }
+BOOL tf_setting_cleanup_enabled(void) { return gTestCleanupEnabled; }
 void tf_show_settings(void) {}
 void tf_show_setup(void) { gShowSetupCalls++; }
 void tf_show_setup_if_needed(void) {}
@@ -501,6 +503,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 #undef NSWorkspace
 #undef NSPasteboard
 #undef AVCaptureDevice
+#import "../native/cleanup.m"
 
 static void check(BOOL condition, const char *message) {
     if (!condition) {
@@ -596,6 +599,7 @@ static void reset_state(void) {
     gTestCancelCalls = 0;
     gTestEndedHandler = nil;
     gTestSoundEffects = NO;
+    gTestCleanupEnabled = YES;
     gTestSoundPlayCalls = 0;
     gTestSoundStopCalls = 0;
     gTestLastSoundName = nil;
@@ -1238,6 +1242,69 @@ static void test_live_preview_finish_cleanup_and_final_pcm(void) {
           "Late chunks after stop must be ignored.");
 }
 
+static void test_cleanup_delivery_hook(void) {
+    /* Cleanup ON: final transcript is cleaned before copy/paste/history; live preview stays raw. */
+    reset_state();
+    gTestCleanupEnabled = YES;
+    gTestPcmTranscript = @"um hello hello 1000 example dot com";
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 1; }),
+          "Cleanup hook setup must reach recording with a live stream.");
+    dispatch_sync(gAsrQueue, ^{
+        if (gTestStreamUpdate != nil) gTestStreamUpdate(@"um hello", @"uhh");
+    });
+    check(wait_until(1.0, ^BOOL { return [gTestPreviewLastCommitted isEqualToString:@"um hello"]; }),
+          "Live preview must remain raw before final cleanup.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE && gTestPcmTranscribeCalls == 1; }),
+          "Cleanup hook setup must finish final transcription.");
+    check([[TestBubblePasteboard generalPasteboard].lastString isEqualToString:@"Hello 1,000 example.com"],
+          "Cleanup ON must clean final transcript before clipboard/paste delivery.");
+    check([gLastTranscript isEqualToString:@"Hello 1,000 example.com"],
+          "Cleanup ON must clean final transcript before Copy Last history.");
+
+    /* Cleanup OFF: verbatim delivery including fillers, repeats, and raw number/link words. */
+    reset_state();
+    gTestCleanupEnabled = NO;
+    gTestPcmTranscript = @"um hello hello 1000 example dot com";
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Cleanup OFF setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE && gTestPcmTranscribeCalls == 1; }),
+          "Cleanup OFF setup must finish final transcription.");
+    check([[TestBubblePasteboard generalPasteboard].lastString isEqualToString:@"um hello hello 1000 example dot com"],
+          "Cleanup OFF must deliver the transcript verbatim.");
+    check([gLastTranscript isEqualToString:@"um hello hello 1000 example dot com"],
+          "Cleanup OFF must keep Copy Last verbatim.");
+
+    /* Practice delivery receives cleaned text when ON and verbatim text when OFF. */
+    reset_state();
+    gTestCleanupEnabled = YES;
+    __block NSString *practiceText = nil;
+    TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
+    ctx.language = @"en";
+    ctx.pendingTranscript = @"um twenty five percent example dot com";
+    ctx.practiceReceiver = ^(NSString *transcript) { practiceText = [transcript copy]; };
+    gReadyDelivery = ctx;
+    tf_deliver_transcript();
+    check([practiceText isEqualToString:@"25% example.com"],
+          "Practice delivery must receive the cleaned transcript when Cleanup is ON.");
+    check(gLastTranscript == nil, "Practice delivery must not update Copy Last transcript.");
+
+    reset_state();
+    gTestCleanupEnabled = NO;
+    practiceText = nil;
+    TFCaptureContext *ctx2 = [[TFCaptureContext alloc] init];
+    ctx2.language = @"en";
+    ctx2.pendingTranscript = @"um twenty five percent example dot com";
+    ctx2.practiceReceiver = ^(NSString *transcript) { practiceText = [transcript copy]; };
+    gReadyDelivery = ctx2;
+    tf_deliver_transcript();
+    check([practiceText isEqualToString:@"um twenty five percent example dot com"],
+          "Practice delivery must receive verbatim text when Cleanup is OFF.");
+}
+
 int main(void) {
     @autoreleasepool {
         gTestModelPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1256,6 +1323,7 @@ int main(void) {
         test_live_preview_chunk_forwarding_and_throttle();
         test_live_preview_generation_guard();
         test_live_preview_finish_cleanup_and_final_pcm();
+        test_cleanup_delivery_hook();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

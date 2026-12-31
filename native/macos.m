@@ -8,6 +8,7 @@
 
 #include "../include/tinyflow-ui.h"
 #include "../include/tinyflow-models.h"
+#include "../include/tinyflow-cleanup.h"
 #include "paste.h"
 
 static const size_t kTranscriptCapacity = 256 * 1024;
@@ -2026,7 +2027,7 @@ void tf_deliver_transcript(void) {
             return;
         }
 
-        NSString *transcript = ctx.pendingTranscript;
+        NSString *transcript = tf_cleanup_apply(ctx.pendingTranscript, ctx.language); // Cleanup hook: final transcript before practice/copy/paste/history.
 
         /* Practice transcripts route exclusively to the receiver captured at start. */
         if (ctx.practiceReceiver != nil) {

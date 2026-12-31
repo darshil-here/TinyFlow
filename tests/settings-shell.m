@@ -725,10 +725,34 @@ static void test_dock_icon_and_pages(void) {
     // Cleanup page.
     check(cleanup.cleanupEnabledSwitch.state == NSControlStateValueOn,
           "Cleanup master toggle must default ON.");
+    check([cleanup.cleanupEnabledSwitch.accessibilityLabel isEqualToString:@"Clean up what I say"],
+          "Cleanup switch must expose its accessibility label.");
+    TFSettingSearchEntry *cleanupEntry = find_entry(gSettings.registry, @"cleanup", @"Clean up what I say");
+    check(cleanupEntry != nil &&
+          [cleanupEntry.subtitle isEqualToString:@"Removes ums and repeats, and writes numbers, emails, and links as text"],
+          "Cleanup row must register the requested title and subtitle for search.");
+    NSMutableArray<NSString *> *cleanupTexts = [NSMutableArray array];
+    collect_text_values(cleanup.view, cleanupTexts);
+    NSString *cleanupJoined = [cleanupTexts componentsJoinedByString:@"\n"];
+    check([cleanupJoined containsString:@"Clean up what I say"] &&
+          [cleanupJoined containsString:@"Removes ums and repeats, and writes numbers, emails, and links as text"] &&
+          [cleanupJoined containsString:@"john dot doe at example dot com"] &&
+          [cleanupJoined containsString:@"fifty percent of 1000"],
+          "Cleanup page must show the requested row and concrete examples.");
+    check(![cleanupJoined containsString:@"Cleanup options will appear here"] &&
+          ![cleanupJoined containsString:@"Enable Cleanup"],
+          "Cleanup page must not show placeholder text or the old toggle label.");
     cleanup.cleanupEnabledSwitch.state = NSControlStateValueOff;
     [cleanup cleanupToggled:cleanup.cleanupEnabledSwitch];
     check(tf_setting_cleanup_enabled() == NO,
-          "Cleanup master toggle must persist.");
+          "Cleanup master toggle must persist OFF.");
+    [cleanup refreshPage];
+    check(cleanup.cleanupEnabledSwitch.state == NSControlStateValueOff,
+          "Cleanup page refresh must reflect persisted OFF state.");
+    cleanup.cleanupEnabledSwitch.state = NSControlStateValueOn;
+    [cleanup cleanupToggled:cleanup.cleanupEnabledSwitch];
+    check(tf_setting_cleanup_enabled() == YES,
+          "Cleanup master toggle must persist ON.");
 
     // Application page.
     check(app.launchAtLoginSwitch.state == NSControlStateValueOff &&

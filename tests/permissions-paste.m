@@ -38,6 +38,7 @@ static NSUInteger gTestAXTrustedPromptCalls = 0;
 static BOOL gTestSecureEventInput = NO;
 
 static BOOL gTestAutoPastePref = YES;
+static BOOL gTestCleanupEnabled = YES;
 static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestDoubleTapEnabled = YES;
 static TFShortcutKeyFamily gTestShortcutFamily = TFShortcutKeyFamilyOption;
@@ -330,6 +331,7 @@ TFShortcutMode tf_setting_shortcut_mode(void) { return gTestShortcutMode; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return NO; }
+BOOL tf_setting_cleanup_enabled(void) { return gTestCleanupEnabled; }
 void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}
@@ -493,6 +495,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 #undef RegisterEventHotKey
 #undef RemoveEventHandler
 #undef InstallEventHandler
+#import "../native/cleanup.m"
 
 static void check(BOOL condition, const char *message) {
     if (!condition) {
@@ -522,6 +525,7 @@ static void reset_env(void) {
     gTestSecureEventInput = NO;
 
     gTestAutoPastePref = YES;
+    gTestCleanupEnabled = YES;
     gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestDoubleTapEnabled = YES;
     gTestShortcutFamily = TFShortcutKeyFamilyOption;
@@ -670,11 +674,11 @@ static void test_same_focus_authorized_paste_and_restore(void) {
     gTestAutoPastePref = YES;
     [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"hello world");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Hello world");
 
     tf_deliver_transcript();
     assert_session_cmd_v_posted("Authorized same-focus delivery must post Cmd+V to kCGSessionEventTap with private source.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"hello world"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Hello world"],
           "Transcript must be written to pasteboard before posting Cmd+V.");
     check(gTestLastOverlayMode == TF_OVERLAY_FN_BUBBLE && gTestLastOverlayStatus == TF_DONE &&
           ![gTestLastOverlayDetail hasPrefix:@"Copied — press ⌘V"],
@@ -718,13 +722,13 @@ static void test_same_focus_authorized_paste_and_restore(void) {
         gTestAXTrusted = YES;
         gTestAutoPastePref = YES;
         gTestPasteboard.accessBehavior = NSPasteboardAccessBehaviorAsk;
-        seed_delivery(textEdit, CFSTR("ax-field-1"), @"kept on clipboard");
+        seed_delivery(textEdit, CFSTR("ax-field-1"), @"Kept on clipboard");
         tf_deliver_transcript();
         assert_session_cmd_v_posted("Prompt-safe pasteboard mode must still post Cmd+V when authorized.");
         check([gLastOutcomeDetail containsString:@"clipboard"],
               "Outcome should report clipboard retention when restore is skipped.");
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
-        check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"kept on clipboard"],
+        check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Kept on clipboard"],
               "Transcript stays on clipboard when snapshot/restore is skipped.");
     }
 }
@@ -740,10 +744,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAXTrusted = NO;
     gTestAutoPastePref = YES;
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"needs access");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Needs access");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Denied post-event access must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"needs access"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Needs access"],
           "Denied post-event access must copy transcript to clipboard.");
     check([gLastOutcomeDetail containsString:@"Accessibility"],
           "Denied post-event outcome must mention Accessibility.");
@@ -759,10 +763,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAXTrusted = YES;
     gTestAutoPastePref = YES;
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"mismatch");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Mismatch");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Post-event mismatch must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"mismatch"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Mismatch"],
           "Post-event mismatch must copy transcript to clipboard.");
     check([gLastOutcomeDetail containsString:@"re-add"] &&
           [gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
@@ -774,10 +778,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAXTrusted = YES;
     gTestAutoPastePref = NO;
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"pref off");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Pref off");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Auto-paste OFF must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"pref off"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Pref off"],
           "Auto-paste OFF must copy transcript to clipboard.");
     check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V (auto-paste is off)."],
           "Auto-paste OFF outcome must lead with Copied — press ⌘V and explain auto-paste is off.");
@@ -788,10 +792,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAXTrusted = YES;
     gTestAutoPastePref = YES;
     gTestFrontApp = selfApp;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"self active");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Self active");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Self frontmost must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"self active"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Self active"],
           "Self frontmost must copy transcript to clipboard.");
     check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
           "Self frontmost outcome must lead with Copied — press ⌘V.");
@@ -802,10 +806,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAXTrusted = YES;
     gTestAutoPastePref = YES;
     gTestFrontApp = otherApp;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"app switched");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"App switched");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "App change must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"app switched"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"App switched"],
           "App change must copy transcript to clipboard.");
 
     /* 6. IsSecureEventInputEnabled() -> copies to clipboard, no Cmd+V. */
@@ -815,10 +819,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAutoPastePref = YES;
     gTestSecureEventInput = YES;
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"secure input");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Secure input");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Secure event input must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"secure input"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Secure input"],
           "Secure event input must copy transcript to clipboard.");
     check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"] &&
           [gLastOutcomeDetail containsString:@"secure input"],
@@ -831,10 +835,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAutoPastePref = YES;
     gTestFrontApp = textEdit;
     gTestFocusIsSecure = YES;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"secret field");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Secret field");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Secure text field must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"secret field"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Secret field"],
           "Secure text field must copy transcript to clipboard.");
 
     /* 8. Focused field changed -> copies to clipboard, no Cmd+V. */
@@ -845,10 +849,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestFrontApp = textEdit;
     gTestFocusOnCheck1 = CFSTR("ax-field-2");
     gTestFocusOnCheck2 = CFSTR("ax-field-2");
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"field switched");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Field switched");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Focused field change must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"field switched"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Field switched"],
           "Focused field change must copy transcript to clipboard.");
 
     /* 9. Focus changes right between check 1 and post -> cancels paste, keeps non-transient clipboard. */
@@ -859,10 +863,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestFrontApp = textEdit;
     gTestFocusOnCheck1 = CFSTR("ax-field-1");
     gTestFocusOnCheck2 = CFSTR("ax-field-moved");
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"raced focus");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Raced focus");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Focus race before post must not post Cmd+V.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"raced focus"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Raced focus"],
           "Focus race before post must leave transcript on clipboard.");
     check([gLastOutcomeDetail hasPrefix:@"Copied — press ⌘V"],
           "Focus race fallback outcome must lead with Copied — press ⌘V.");
@@ -878,10 +882,10 @@ static void test_paste_denied_and_focus_fallbacks(void) {
     gTestAutoPastePref = YES;
     gTestFrontApp = textEdit;
     gTestFailPostEventOnPreflightCall = 3;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"revoked midflight");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Revoked midflight");
     tf_deliver_transcript();
     check(gPostedEventCount == 0, "Revoked post-event access right before post must not call CGEventPost.");
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"revoked midflight"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Revoked midflight"],
           "Revoked post-event access must keep transcript on clipboard.");
     check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V (could not post paste event)."],
           "Failed paste event outcome must lead with Copied — press ⌘V and explain the post failure.");
@@ -901,20 +905,20 @@ static void test_copy_last_and_restore_on_quit(void) {
     gTestAutoPastePref = YES;
     [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"last transcript");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Last transcript");
     tf_deliver_transcript();
     assert_session_cmd_v_posted("Setup delivery for Copy Last must post Cmd+V.");
     check(gPendingRestoreActive, "Auto-paste must schedule a pending clipboard restore.");
     check(tf_has_last_transcript(), "Delivered transcript must be available for Copy Last.");
     [delegate copyLastTranscript:nil];
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"last transcript"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Last transcript"],
           "Copy Last must write the last transcript to the clipboard.");
     check([gLastOutcomeDetail isEqualToString:@"Copied — press ⌘V."],
           "Copy Last outcome must report Copied — press ⌘V.");
     check(!gPendingRestoreActive && gPendingRestoreItems == nil,
           "Copy Last must cancel any pending auto-paste clipboard restore.");
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kPasteRestoreDelay + 0.12]];
-    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"last transcript"],
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Last transcript"],
           "Delayed auto-paste restore must not overwrite Copy Last content.");
 
     /* Copy Last with no transcript does nothing and leaves clipboard intact. */
@@ -933,9 +937,9 @@ static void test_copy_last_and_restore_on_quit(void) {
     gTestAutoPastePref = YES;
     [gTestPasteboard setString:@"PRIOR" forType:NSPasteboardTypeString];
     gTestFrontApp = textEdit;
-    seed_delivery(textEdit, CFSTR("ax-field-1"), @"quit restore");
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"Quit restore");
     tf_deliver_transcript();
-    check(gPendingRestoreActive && [[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"quit restore"],
+    check(gPendingRestoreActive && [[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Quit restore"],
           "Setup for quit restore must have pending TinyFlow-owned clipboard.");
     [delegate applicationWillTerminate:terminateNote];
     check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"PRIOR"],
@@ -1416,6 +1420,53 @@ static void test_reopen_and_duplicate_instances(void) {
           "Duplicate instance detection must exclude the current process, not a fixed pid.");
 }
 
+static void test_cleanup_toggle_delivery(void) {
+    TestRunningApp *textEdit = make_app(99999, @"TextEdit");
+
+    /* Cleanup ON applies before clipboard fallback delivery and Copy Last history. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = NO;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestCleanupEnabled = YES;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"um 1000 example dot com");
+    tf_deliver_transcript();
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"1,000 example.com"],
+          "Cleanup ON must apply before clipboard fallback delivery.");
+    check([gLastTranscript isEqualToString:@"1,000 example.com"],
+          "Cleanup ON must apply before Copy Last history.");
+
+    /* Cleanup ON also applies before an authorized Cmd+V paste. */
+    reset_env();
+    gTestPostEventAccess = YES;
+    gTestAXTrusted = YES;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestCleanupEnabled = YES;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"um hello hello 1000 example dot com");
+    tf_deliver_transcript();
+    assert_session_cmd_v_posted("Cleanup ON authorized paste must post Cmd+V.");
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"Hello 1,000 example.com"],
+          "Cleanup ON must apply before pasteboard write and Cmd+V.");
+    check([gLastTranscript isEqualToString:@"Hello 1,000 example.com"],
+          "Cleanup ON must apply before authorized paste history.");
+
+    /* Cleanup OFF delivers the transcript verbatim. */
+    reset_env();
+    gTestPostEventAccess = NO;
+    gTestAXTrusted = NO;
+    gTestAutoPastePref = YES;
+    gTestFrontApp = textEdit;
+    gTestCleanupEnabled = NO;
+    seed_delivery(textEdit, CFSTR("ax-field-1"), @"  um 1000 example dot com  ");
+    tf_deliver_transcript();
+    check([[gTestPasteboard stringForType:NSPasteboardTypeString] isEqualToString:@"  um 1000 example dot com  "],
+          "Cleanup OFF must deliver the transcript verbatim.");
+    check([gLastTranscript isEqualToString:@"  um 1000 example dot com  "],
+          "Cleanup OFF must keep Copy Last verbatim.");
+}
+
 int main(void) {
     @autoreleasepool {
         test_permission_readiness_and_prompts();
@@ -1428,6 +1479,7 @@ int main(void) {
         test_menu_prompts_version_and_diagnostics();
         test_reopen_and_duplicate_instances();
         test_capture_start_failure_does_not_preload();
+        test_cleanup_toggle_delivery();
         puts("Permissions readiness, same-focus paste dispatch, and configurable shortcut tests passed.");
     }
     return EXIT_SUCCESS;
