@@ -20,13 +20,57 @@ static NSString *tf_history_retention_display(NSInteger days) {
     }
 }
 
+static BOOL tf_history_is_whitespace(unichar c) {
+    if (c > 0x20 && c < 0x7F) return NO;
+    if (c == '\n' || c == '\r') return YES;
+    return [[NSCharacterSet whitespaceAndNewlineCharacterSet] longCharacterIsMember:c];
+}
+
 static NSString *tf_history_preview_snippet(NSString *text) {
-    NSString *collapsed = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    collapsed = [collapsed stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
-    collapsed = [collapsed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (collapsed.length == 0) return @"(empty transcript)";
-    if (collapsed.length <= 96) return collapsed;
-    return [[collapsed substringToIndex:95] stringByAppendingString:@"…"];
+    NSUInteger length = text.length;
+    NSUInteger start = 0;
+    while (start < length) {
+        unichar c = [text characterAtIndex:start];
+        if (!tf_history_is_whitespace(c)) break;
+        start++;
+    }
+    if (start >= length) return @"(empty transcript)";
+
+    unichar buffer[96];
+    NSUInteger collected = MIN((NSUInteger)96, length - start);
+    [text getCharacters:buffer range:NSMakeRange(start, collected)];
+
+    // The original implementation collapsed newlines to spaces and trimmed
+    // trailing whitespace before deciding whether to truncate. A string is
+    // longer than 96 characters only when a non-whitespace character exists at
+    // collapsed index 96 or later.
+    BOOL longer = NO;
+    NSUInteger tailIndex = start + 96;
+    while (tailIndex < length) {
+        unichar c = [text characterAtIndex:tailIndex];
+        if (!tf_history_is_whitespace(c)) {
+            longer = YES;
+            break;
+        }
+        tailIndex++;
+    }
+
+    NSUInteger outputLength = 0;
+    if (longer) {
+        outputLength = 95;
+    } else {
+        NSUInteger trimmedLength = collected;
+        while (trimmedLength > 0 && tf_history_is_whitespace(buffer[trimmedLength - 1])) {
+            trimmedLength--;
+        }
+        outputLength = trimmedLength;
+    }
+    for (NSUInteger i = 0; i < outputLength; i++) {
+        if (buffer[i] == '\n' || buffer[i] == '\r') buffer[i] = ' ';
+    }
+    NSString *preview = [[NSString alloc] initWithCharacters:buffer length:outputLength];
+    if (longer) return [preview stringByAppendingString:@"…"];
+    return preview;
 }
 
 static NSString *tf_history_duration_text(NSInteger durationMs) {
@@ -335,6 +379,7 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     self.detailTextView.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
     self.detailTextView.textContainer.containerSize = NSMakeSize(0.0, CGFLOAT_MAX);
     self.detailTextView.textContainer.widthTracksTextView = YES;
+    self.detailTextView.layoutManager.allowsNonContiguousLayout = YES;
     self.detailTextView.string = @"";
     [self.detailTextView setAccessibilityLabel:@"Dictation transcript"];
 
@@ -438,21 +483,37 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
 
 - (void)refreshPage {
     NSInteger selectedDays = tf_setting_history_retention_days();
+    NSMenuItem *selectedRetentionItem = nil;
     for (NSMenuItem *item in self.retentionPopup.itemArray) {
         if ([item.representedObject isKindOfClass:NSNumber.class] &&
             [item.representedObject integerValue] == selectedDays) {
-            [self.retentionPopup selectItem:item];
+            selectedRetentionItem = item;
             break;
         }
     }
-    self.retentionPopup.toolTip = self.retentionPopup.titleOfSelectedItem;
-    self.keepRecordingsSwitch.state = tf_setting_history_keep_recordings()
+    if (selectedRetentionItem != nil && self.retentionPopup.selectedItem != selectedRetentionItem) {
+        [self.retentionPopup selectItem:selectedRetentionItem];
+    }
+    NSString *retentionTooltip = self.retentionPopup.titleOfSelectedItem;
+    if (![self.retentionPopup.toolTip isEqualToString:retentionTooltip]) {
+        self.retentionPopup.toolTip = retentionTooltip;
+    }
+    NSControlStateValue keepState = tf_setting_history_keep_recordings()
         ? NSControlStateValueOn : NSControlStateValueOff;
-    self.retentionButton.title = [NSString stringWithFormat:@"Retention: %@",
-                                   tf_history_retention_display(selectedDays)];
-    [self.retentionButton setAccessibilityLabel:
+    if (self.keepRecordingsSwitch.state != keepState) {
+        self.keepRecordingsSwitch.state = keepState;
+    }
+    NSString *retentionTitle = [NSString stringWithFormat:@"Retention: %@",
+                                tf_history_retention_display(selectedDays)];
+    if (![self.retentionButton.title isEqualToString:retentionTitle]) {
+        self.retentionButton.title = retentionTitle;
+    }
+    NSString *retentionAccessibilityLabel =
         [NSString stringWithFormat:@"History retention options, currently %@",
-         tf_history_retention_display(selectedDays)]];
+         tf_history_retention_display(selectedDays)];
+    if (![[self.retentionButton accessibilityLabel] isEqualToString:retentionAccessibilityLabel]) {
+        [self.retentionButton setAccessibilityLabel:retentionAccessibilityLabel];
+    }
 
     self.allEntries = tf_history_entries();
     self.filteredEntries = tf_history_search(self.searchQuery);
@@ -494,8 +555,8 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     self.updatingTableSelection = NO;
 
     if (self.filteredEntries.count == 0) {
-        self.contentRow.hidden = YES;
-        self.emptyStateView.hidden = NO;
+        if (!self.contentRow.hidden) self.contentRow.hidden = YES;
+        if (self.emptyStateView.hidden) self.emptyStateView.hidden = NO;
         NSString *message = nil;
         if (self.allEntries.count > 0 && self.searchQuery.length > 0) {
             message = [NSString stringWithFormat:@"No dictations match “%@”.", self.searchQuery];
@@ -504,11 +565,13 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         } else {
             message = @"No history yet. Delivered dictations will appear here when history is on.";
         }
-        self.emptyStateLabel.stringValue = message;
-        [self.emptyStateLabel setAccessibilityLabel:message];
+        if (![self.emptyStateLabel.stringValue isEqualToString:message]) {
+            self.emptyStateLabel.stringValue = message;
+            [self.emptyStateLabel setAccessibilityLabel:message];
+        }
     } else {
-        self.contentRow.hidden = NO;
-        self.emptyStateView.hidden = YES;
+        if (self.contentRow.hidden) self.contentRow.hidden = NO;
+        if (!self.emptyStateView.hidden) self.emptyStateView.hidden = YES;
     }
     [self updateDetail];
 }
@@ -524,15 +587,23 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
         }
     }
     if (entry == nil) {
-        self.detailMetaLabel.stringValue = @"Select a dictation";
-        self.detailSecondaryMetaLabel.stringValue = @"";
-        self.detailTextView.string = @"";
-        self.transcriptCopyButton.enabled = NO;
-        self.deleteButton.enabled = NO;
-        self.transcribeButton.hidden = YES;
-        self.transcribeButton.enabled = NO;
-        [self.transcribeSpinner stopAnimation:nil];
-        self.transcribeSpinner.hidden = YES;
+        if (![self.detailMetaLabel.stringValue isEqualToString:@"Select a dictation"]) {
+            self.detailMetaLabel.stringValue = @"Select a dictation";
+        }
+        if (self.detailSecondaryMetaLabel.stringValue.length > 0) {
+            self.detailSecondaryMetaLabel.stringValue = @"";
+        }
+        if (self.detailTextView.string.length > 0) {
+            self.detailTextView.string = @"";
+        }
+        if (self.transcriptCopyButton.enabled) self.transcriptCopyButton.enabled = NO;
+        if (self.deleteButton.enabled) self.deleteButton.enabled = NO;
+        if (!self.transcribeButton.hidden) self.transcribeButton.hidden = YES;
+        if (self.transcribeButton.enabled) self.transcribeButton.enabled = NO;
+        if (!self.transcribeSpinner.hidden) {
+            [self.transcribeSpinner stopAnimation:nil];
+            self.transcribeSpinner.hidden = YES;
+        }
         return;
     }
 
@@ -541,28 +612,52 @@ static NSString *tf_history_duration_text(NSInteger durationMs) {
     NSString *fullDate = [NSDateFormatter localizedStringFromDate:entry.createdAt
                                                         dateStyle:NSDateFormatterMediumStyle
                                                         timeStyle:NSDateFormatterShortStyle];
-    self.detailMetaLabel.stringValue = [NSString stringWithFormat:@"%@ · %@", relative, appDisplay];
-    self.detailMetaLabel.toolTip = fullDate;
+    NSString *meta = [NSString stringWithFormat:@"%@ · %@", relative, appDisplay];
+    if (![self.detailMetaLabel.stringValue isEqualToString:meta]) {
+        self.detailMetaLabel.stringValue = meta;
+    }
+    if (![self.detailMetaLabel.toolTip isEqualToString:fullDate]) {
+        self.detailMetaLabel.toolTip = fullDate;
+    }
     NSString *language = entry.language.length > 0 ? entry.language : @"en";
-    NSString *recordingText = tf_history_recording_url(entry) != nil ? @"Recording saved" : @"No recording";
-    self.detailSecondaryMetaLabel.stringValue = [NSString stringWithFormat:@"%@ · %@ · %@ · %@",
-                                                 fullDate, language,
-                                                 tf_history_duration_text(entry.durationMs),
-                                                 recordingText];
-    self.detailSecondaryMetaLabel.toolTip = self.detailSecondaryMetaLabel.stringValue;
-    self.detailTextView.string = entry.text ?: @"";
-    self.transcriptCopyButton.enabled = entry.text.length > 0;
-    self.deleteButton.enabled = YES;
+    NSURL *recordingURL = tf_history_recording_url(entry);
+    NSString *recordingText = recordingURL != nil ? @"Recording saved" : @"No recording";
+    NSString *secondaryMeta = [NSString stringWithFormat:@"%@ · %@ · %@ · %@",
+                               fullDate, language,
+                               tf_history_duration_text(entry.durationMs),
+                               recordingText];
+    if (![self.detailSecondaryMetaLabel.stringValue isEqualToString:secondaryMeta]) {
+        self.detailSecondaryMetaLabel.stringValue = secondaryMeta;
+    }
+    if (![self.detailSecondaryMetaLabel.toolTip isEqualToString:secondaryMeta]) {
+        self.detailSecondaryMetaLabel.toolTip = secondaryMeta;
+    }
+    NSString *detailText = entry.text ?: @"";
+    if (![self.detailTextView.string isEqualToString:detailText]) {
+        self.detailTextView.string = detailText;
+    }
+    BOOL copyEnabled = entry.text.length > 0;
+    if (self.transcriptCopyButton.enabled != copyEnabled) {
+        self.transcriptCopyButton.enabled = copyEnabled;
+    }
+    if (!self.deleteButton.enabled) self.deleteButton.enabled = YES;
 
-    BOOL hasRecording = tf_history_recording_url(entry) != nil;
-    self.transcribeButton.hidden = !hasRecording;
+    BOOL hasRecording = recordingURL != nil;
+    if (self.transcribeButton.hidden != !hasRecording) {
+        self.transcribeButton.hidden = !hasRecording;
+    }
     BOOL transcribingThis = self.transcribingEntryId != nil &&
         [self.transcribingEntryId isEqualToString:entry.entryId];
-    self.transcribeButton.enabled = hasRecording && self.transcribingEntryId == nil;
+    BOOL transcribeEnabled = hasRecording && self.transcribingEntryId == nil;
+    if (self.transcribeButton.enabled != transcribeEnabled) {
+        self.transcribeButton.enabled = transcribeEnabled;
+    }
     if (transcribingThis) {
-        self.transcribeSpinner.hidden = NO;
-        [self.transcribeSpinner startAnimation:nil];
-    } else {
+        if (self.transcribeSpinner.hidden) {
+            self.transcribeSpinner.hidden = NO;
+            [self.transcribeSpinner startAnimation:nil];
+        }
+    } else if (!self.transcribeSpinner.hidden) {
         [self.transcribeSpinner stopAnimation:nil];
         self.transcribeSpinner.hidden = YES;
     }

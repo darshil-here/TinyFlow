@@ -1113,6 +1113,114 @@ static void test_history_page_ui(void) {
 }
 
 
+static NSString *test_reference_preview_snippet(NSString *text) {
+    NSString *collapsed = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    collapsed = [collapsed stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    collapsed = [collapsed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (collapsed.length == 0) return @"(empty transcript)";
+    if (collapsed.length <= 96) return collapsed;
+    return [[collapsed substringToIndex:95] stringByAppendingString:@"…"];
+}
+
+static void test_history_detail_refresh_preserves_state(void) {
+    reset_env();
+    tf_show_settings();
+    TFSettingsHistoryPage *history = (TFSettingsHistoryPage *)[gSettings pageWithId:@"history"];
+    check(history != nil, "History page must be available for detail refresh regression test.");
+
+    NSMutableString *textA = [NSMutableString string];
+    for (NSUInteger i = 0; i < 180; i++) {
+        [textA appendFormat:@"Entry A line %lu: quick brown fox jumps over the lazy dog.\n", (unsigned long)i];
+    }
+    NSMutableString *textB = [NSMutableString string];
+    for (NSUInteger i = 0; i < 180; i++) {
+        [textB appendFormat:@"Entry B line %lu: second transcript body.\n", (unsigned long)i];
+    }
+    TFHistoryEntry *a = tf_history_save_dictation(textA, @"en", @"Notes", nil, 1200, nil);
+    TFHistoryEntry *b = tf_history_save_dictation(textB, @"en", @"TextEdit", nil, 1800, nil);
+    check(a != nil && b != nil, "History detail refresh fixture must save two entries.");
+
+    history.selectedEntryId = a.entryId;
+    [history refreshPage];
+    [gSettings.window.contentView layoutSubtreeIfNeeded];
+    check([history.detailTextView.string isEqualToString:textA],
+          "Selected history detail must show the selected transcript.");
+
+    [history.detailTextView setSelectedRange:NSMakeRange(25, 12)];
+    NSScrollView *detailScroll = history.detailTextScrollView;
+    [detailScroll.contentView scrollToPoint:NSMakePoint(0.0, 80.0)];
+    [detailScroll reflectScrolledClipView:detailScroll.contentView];
+    NSRange savedSelection = history.detailTextView.selectedRange;
+    CGFloat savedScrollY = detailScroll.contentView.bounds.origin.y;
+    check(savedSelection.location == 25 && savedSelection.length == 12 && savedScrollY > 1.0,
+          "Detail selection and scroll setup must take effect.");
+
+    [history refreshPage];
+    [gSettings.window.contentView layoutSubtreeIfNeeded];
+    check([history.detailTextView.string isEqualToString:textA],
+          "Refreshing the same selection must keep the transcript text.");
+    check(NSEqualRanges(history.detailTextView.selectedRange, savedSelection),
+          "Refreshing unchanged detail must preserve the text selection.");
+    check(fabs(detailScroll.contentView.bounds.origin.y - savedScrollY) < 0.5,
+          "Refreshing unchanged detail must preserve the detail scroll position.");
+
+    // Same entry ID with edited text must still update the detail pane.
+    NSString *edited = [textA stringByAppendingString:@"\nEdited tail"];
+    a.text = edited;
+    a.appName = @"Mail";
+    [history refreshPage];
+    [gSettings.window.contentView layoutSubtreeIfNeeded];
+    check([history.detailTextView.string isEqualToString:edited],
+          "Refresh must update detail text when the selected entry's text changes in place.");
+    check([history.detailMetaLabel.stringValue containsString:@"Mail"],
+          "Refresh must update detail metadata when the selected entry's metadata changes in place.");
+    check([history.detailTextView.accessibilityLabel isEqualToString:@"Dictation transcript"],
+          "Detail transcript accessibility label must survive incremental refreshes.");
+
+    // New row selection must still replace the detail text.
+    [history.historyTable selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    [history tableViewSelectionDidChange:[NSNotification notificationWithName:NSTableViewSelectionDidChangeNotification
+                                                                       object:history.historyTable]];
+    [gSettings.window.contentView layoutSubtreeIfNeeded];
+    check([history.selectedEntryId isEqualToString:b.entryId] &&
+          [history.detailTextView.string isEqualToString:textB],
+          "Selecting another history row must show that row's transcript.");
+
+    // Fast preview must match the original collapse/trim/truncate behavior.
+    NSMutableString *longText = [NSMutableString string];
+    while (longText.length < 262144) {
+        [longText appendString:@"Entry 000 paragraph: The quick brown fox jumps over the lazy dog near the river café. "];
+    }
+    [longText appendString:@" TAIL-000"];
+    NSMutableString *nearLimit = [NSMutableString string];
+    for (NSUInteger i = 0; i < 95; i++) [nearLimit appendString:@"a"];
+    NSArray<NSString *> *samples = @[
+        @"",
+        @"   \n\r\t  ",
+        @"Hello world",
+        [@"" stringByPaddingToLength:95 withString:@"a" startingAtIndex:0],
+        [@"" stringByPaddingToLength:96 withString:@"a" startingAtIndex:0],
+        [@"" stringByPaddingToLength:97 withString:@"a" startingAtIndex:0],
+        [@"  \n " stringByAppendingString:[@"" stringByPaddingToLength:100 withString:@"b" startingAtIndex:0]],
+        @"line1\nline2\rline3",
+        [[@"" stringByPaddingToLength:95 withString:@"c" startingAtIndex:0] stringByAppendingString:@"     "],
+        [[@"" stringByPaddingToLength:96 withString:@"d" startingAtIndex:0] stringByAppendingString:@" \n\r"],
+        [[@"" stringByPaddingToLength:95 withString:@"e" startingAtIndex:0] stringByAppendingString:@"\n x"],
+        @"\u00A0\u00A0padded\u00A0\u00A0",
+        longText,
+    ];
+    for (NSString *sample in samples) {
+        NSString *actual = tf_history_preview_snippet(sample);
+        NSString *expected = test_reference_preview_snippet(sample);
+        check([actual isEqualToString:expected],
+              "Optimized history preview snippet must match the original collapse/trim/truncate behavior.");
+    }
+    check([tf_history_preview_snippet(nearLimit) isEqualToString:nearLimit],
+          "History preview snippet must not truncate a 95-character transcript.");
+
+    tf_history_clear_all();
+}
+
 static void test_layout_hugs_content_and_popover_sizes(void) {
     reset_env();
     tf_show_settings();
@@ -1170,6 +1278,7 @@ int main(void) {
         test_layout_hugs_content_and_popover_sizes();
         test_update_check_ui();
         test_history_page_ui();
+        test_history_detail_refresh_preserves_state();
         tf_history_set_storage_directory(nil);
         [[NSFileManager defaultManager] removeItemAtPath:historyRoot error:nil];
         puts("Settings shell, sidebar, search, static English, dock icon, and page controls tests passed.");
