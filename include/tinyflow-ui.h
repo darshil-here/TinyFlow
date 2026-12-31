@@ -36,7 +36,9 @@ int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
 // Window and settings implementation.
 NSString *tf_setting_language(void);
 NSString *tf_setting_microphone_uid(void);
-BOOL tf_setting_fn_enabled(void);
+uint32_t tf_setting_dictation_key(void);
+BOOL tf_setting_double_tap_enabled(void);
+TinyFlowToggleShortcut tf_setting_toggle_shortcut(void);
 BOOL tf_setting_auto_paste(void);
 void tf_show_settings(void);
 void tf_show_setup(void);
@@ -57,6 +59,11 @@ void tf_update_overlay_with_mode(uint32_t status,
                                  uint32_t mode,
                                  TFAudioLevelProvider _Nullable level_provider);
 
+// Display helpers for the optional Carbon toggle shortcut.
+NSArray<NSString *> *tf_toggle_shortcut_keycap_titles(TinyFlowToggleShortcut shortcut);
+NSString *tf_toggle_shortcut_display(TinyFlowToggleShortcut shortcut);
+NSString *tf_toggle_shortcut_accessibility_label(TinyFlowToggleShortcut shortcut);
+
 // Main-thread actions and permission indicators used by setup and settings.
 NSString *tf_bundle_version_label(void);
 NSString *tf_diagnostics_text(void);
@@ -65,6 +72,11 @@ void tf_request_dictation_toggle(void);
 void tf_request_fn_access(void);
 BOOL tf_fn_access_ready(void);
 BOOL tf_fn_listen_access_granted(void);
+BOOL tf_toggle_shortcut_try_register(int32_t keycode,
+                                     uint32_t modifiers,
+                                     NSString * _Nullable * _Nullable errorMessage);
+BOOL tf_toggle_shortcut_registered(void);
+NSString * _Nullable tf_toggle_shortcut_error_message(void);
 BOOL tf_auto_paste_access_ready(void);
 BOOL tf_auto_paste_ax_trusted(void);
 void tf_input_preferences_changed(void);

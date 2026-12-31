@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include "../include/tinyflow-ui.h"
@@ -15,7 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSString * const kTFPrefLanguage                     = @"com.tinyflow.language";
 static NSString * const kTFPrefMicrophoneUID                = @"com.tinyflow.microphoneUID";
-static NSString * const kTFPrefFnEnabled                    = @"com.tinyflow.fnEnabled";
+static NSString * const kTFPrefDictationKey                 = @"com.tinyflow.dictationKey";
+static NSString * const kTFPrefDoubleTapEnabled             = @"com.tinyflow.doubleTapEnabled";
+static NSString * const kTFPrefToggleShortcut               = @"com.tinyflow.toggleShortcut";
 static NSString * const kTFPrefAutoPaste                    = @"com.tinyflow.autoPaste";
 static NSString * const kTFPrefSetupCompleted               = @"com.tinyflow.setupCompleted";
 
@@ -239,6 +242,32 @@ static NSString *tf_popup_value(NSPopUpButton *popup) {
     return [obj isKindOfClass:[NSString class]] ? (NSString *)obj : @"";
 }
 
+static NSString *tf_dictation_key_name_string(uint32_t key) {
+    return [NSString stringWithUTF8String:tf_dictation_key_name(key)] ?: @"Off";
+}
+
+static NSString *tf_dictation_key_popup_title(uint32_t key) {
+    switch (key) {
+        case TF_DICTATION_KEY_RIGHT_OPTION: return @"Right Option (⌥)";
+        case TF_DICTATION_KEY_LEFT_OPTION: return @"Left Option (⌥)";
+        case TF_DICTATION_KEY_FN: return @"Fn (Globe)";
+        case TF_DICTATION_KEY_RIGHT_COMMAND: return @"Right Command (⌘)";
+        case TF_DICTATION_KEY_RIGHT_CONTROL: return @"Right Control (⌃)";
+        case TF_DICTATION_KEY_RIGHT_SHIFT: return @"Right Shift (⇧)";
+        case TF_DICTATION_KEY_OFF:
+        default: return @"Off";
+    }
+}
+
+static uint32_t tf_carbon_modifiers_from_cocoa(NSEventModifierFlags flags) {
+    uint32_t mods = 0;
+    if ((flags & NSEventModifierFlagControl) != 0) mods |= controlKey;
+    if ((flags & NSEventModifierFlagOption) != 0) mods |= optionKey;
+    if ((flags & NSEventModifierFlagShift) != 0) mods |= shiftKey;
+    if ((flags & NSEventModifierFlagCommand) != 0) mods |= cmdKey;
+    return mods;
+}
+
 static void tf_style_toggle(NSButton *btn, uint32_t status) {
     if (status == TF_RECORDING) {
         btn.title = @"Stop Dictation";
@@ -267,7 +296,9 @@ static void tf_style_toggle(NSButton *btn, uint32_t status) {
 
 static void tf_set_pref_language(NSString *code);
 static void tf_set_pref_mic(NSString *uid);
-static void tf_set_pref_fn(BOOL enabled);
+static void tf_set_pref_dictation_key(uint32_t key);
+static void tf_set_pref_double_tap(BOOL enabled);
+static void tf_set_pref_toggle_shortcut(TinyFlowToggleShortcut shortcut);
 static void tf_set_pref_auto_paste(BOOL enabled);
 static void tf_mark_setup_done(void);
 static void tf_sync_permissions(void);
@@ -711,7 +742,17 @@ static NSView *tf_embed_scroll_view(NSView * _Nullable embedded, NSString *fallb
     NSString *title = tf_status_title(status);
     NSString *shown = detail;
     if (shown.length == 0) {
-        if (status == TF_RECORDING) shown = tf_setting_fn_enabled() ? @"Release Fn or stop to transcribe" : @"Press ⌃⇧Space to stop";
+        if (status == TF_RECORDING) {
+            uint32_t key = tf_setting_dictation_key();
+            if (key != TF_DICTATION_KEY_OFF) {
+                shown = [NSString stringWithFormat:@"Release %@ or press Esc to cancel", tf_dictation_key_name_string(key)];
+            } else {
+                TinyFlowToggleShortcut shortcut = tf_setting_toggle_shortcut();
+                shown = tf_toggle_shortcut_is_none(shortcut)
+                    ? @"Press Esc to cancel"
+                    : [NSString stringWithFormat:@"Press %@ or Esc to cancel", tf_toggle_shortcut_display(shortcut)];
+            }
+        }
         else if (status == TF_TRANSCRIBING) shown = @"On-device recognition";
     }
     self.titleLabel.stringValue = title;
@@ -1766,9 +1807,16 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 @property (nonatomic, strong) NSTabView *tabView;
 @property (nonatomic, strong) NSView *dictationRoot;
 @property (nonatomic, strong) NSView *languageAccessoryRow;
-@property (nonatomic, strong) NSSwitch *fnSwitch;
+@property (nonatomic, strong) NSPopUpButton *dictationKeyPopup;
+@property (nonatomic, strong) NSSwitch *doubleTapSwitch;
 @property (nonatomic, strong) NSSwitch *autoPasteSwitch;
-@property (nonatomic, strong) NSView *shortcutKeycaps;
+@property (nonatomic, strong) NSStackView *shortcutKeycaps;
+@property (nonatomic, strong) NSButton *toggleShortcutRecordButton;
+@property (nonatomic, strong) NSButton *toggleShortcutClearButton;
+@property (nonatomic, strong) NSTextField *toggleShortcutFeedbackLabel;
+@property (nonatomic, strong) NSView *toggleShortcutFeedbackRow;
+@property (nonatomic, assign) BOOL recordingToggleShortcut;
+@property (nonatomic, strong, nullable) id shortcutMonitor;
 @property (nonatomic, strong) NSTextField *liveStatusLabel;
 @property (nonatomic, assign) uint64_t transientStatusSeq;
 @property (nonatomic, assign) BOOL showingTransientStatus;
@@ -1799,6 +1847,16 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)resetPermissionPollBudget;
 - (void)stopPermissionPolling;
 - (void)permissionPollTick;
+- (void)refreshDictationControls;
+- (void)setToggleShortcutFeedback:(NSString *)text color:(NSColor *)color;
+- (void)updateToggleShortcutDisplay;
+- (void)removeShortcutMonitor;
+- (void)finishToggleShortcutRecordingWithFeedback:(NSString *)feedback color:(NSColor *)color;
+- (void)dictationKeyChanged:(NSPopUpButton *)sender;
+- (void)doubleTapToggled:(NSSwitch *)sender;
+- (void)toggleShortcutRecordClicked:(id _Nullable)sender;
+- (void)toggleShortcutClearClicked:(id _Nullable)sender;
+- (BOOL)handleToggleShortcutKeyCode:(int32_t)keycode carbonModifiers:(uint32_t)modifiers;
 @end
 
 @implementation TFSettingsController
@@ -1831,6 +1889,10 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 
 - (void)dealloc {
     [self stopPermissionPolling];
+    if (self.shortcutMonitor != nil) {
+        [NSEvent removeMonitor:self.shortcutMonitor];
+        self.shortcutMonitor = nil;
+    }
 }
 
 - (NSView *)permRowLabel:(NSString *)name
@@ -1983,13 +2045,37 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     }
     tf_pin_edges(deviceStack, deviceGroup, NSEdgeInsetsZero);
 
-    // Controls group (NSSwitch toggles + ⌃ ⇧ Space keycaps)
-    _fnSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
-    _fnSwitch.translatesAutoresizingMaskIntoConstraints = NO;
-    _fnSwitch.target = self;
-    _fnSwitch.action = @selector(fnToggled:);
-    _fnSwitch.toolTip = @"Hold Fn (Globe) to speak, release to transcribe.";
-    [_fnSwitch setAccessibilityLabel:@"Hold Fn to dictate"];
+    // Controls group (dictation key, double-tap, optional Carbon toggle combo, auto-paste)
+    self.dictationKeyPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    self.dictationKeyPopup.translatesAutoresizingMaskIntoConstraints = NO;
+    self.dictationKeyPopup.target = self;
+    self.dictationKeyPopup.action = @selector(dictationKeyChanged:);
+    self.dictationKeyPopup.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.dictationKeyPopup setAccessibilityLabel:@"Dictation key"];
+    self.dictationKeyPopup.toolTip = @"Key to hold or double-tap for dictation.";
+    [self.dictationKeyPopup.widthAnchor constraintEqualToConstant:190.0].active = YES;
+    const uint32_t keyOptions[] = {
+        TF_DICTATION_KEY_RIGHT_OPTION,
+        TF_DICTATION_KEY_LEFT_OPTION,
+        TF_DICTATION_KEY_FN,
+        TF_DICTATION_KEY_RIGHT_COMMAND,
+        TF_DICTATION_KEY_RIGHT_CONTROL,
+        TF_DICTATION_KEY_RIGHT_SHIFT,
+        TF_DICTATION_KEY_OFF,
+    };
+    for (size_t i = 0; i < sizeof(keyOptions) / sizeof(keyOptions[0]); i++) {
+        uint32_t key = keyOptions[i];
+        [self.dictationKeyPopup addItemWithTitle:tf_dictation_key_popup_title(key)];
+        self.dictationKeyPopup.lastItem.representedObject =
+            [NSString stringWithUTF8String:tf_dictation_key_pref_value(key)];
+    }
+
+    _doubleTapSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+    _doubleTapSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    _doubleTapSwitch.target = self;
+    _doubleTapSwitch.action = @selector(doubleTapToggled:);
+    _doubleTapSwitch.toolTip = @"Double-tap the dictation key to start or stop dictation.";
+    [_doubleTapSwitch setAccessibilityLabel:@"Double-tap to toggle dictation"];
 
     _autoPasteSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
     _autoPasteSwitch.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1998,22 +2084,45 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     _autoPasteSwitch.toolTip = @"Paste transcripts into the active field.";
     [_autoPasteSwitch setAccessibilityLabel:@"Auto-paste into active app"];
 
-    NSStackView *keycaps = tf_hstack(@[
-        [[TFKeycapView alloc] initWithTitle:@"⌃"],
-        [[TFKeycapView alloc] initWithTitle:@"⇧"],
-        [[TFKeycapView alloc] initWithTitle:@"Space"],
-    ], 3.0);
-    [keycaps setAccessibilityElement:YES];
-    [keycaps setAccessibilityRole:NSAccessibilityStaticTextRole];
-    [keycaps setAccessibilityLabel:@"Control Shift Space to toggle dictation"];
-    keycaps.toolTip = @"Press ⌃⇧Space to start or stop dictation.";
-    _shortcutKeycaps = keycaps;
+    _shortcutKeycaps = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    _shortcutKeycaps.translatesAutoresizingMaskIntoConstraints = NO;
+    _shortcutKeycaps.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _shortcutKeycaps.alignment = NSLayoutAttributeCenterY;
+    _shortcutKeycaps.spacing = 3.0;
+    [_shortcutKeycaps setAccessibilityElement:YES];
+    [_shortcutKeycaps setAccessibilityRole:NSAccessibilityStaticTextRole];
 
+    _toggleShortcutRecordButton = [NSButton buttonWithTitle:@"Record…" target:self action:@selector(toggleShortcutRecordClicked:)];
+    _toggleShortcutRecordButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _toggleShortcutRecordButton.controlSize = NSControlSizeSmall;
+    _toggleShortcutRecordButton.bezelStyle = NSBezelStyleRounded;
+    _toggleShortcutRecordButton.toolTip = @"Record an optional global start/stop shortcut.";
+    [_toggleShortcutRecordButton setAccessibilityLabel:@"Record toggle shortcut"];
+    [_toggleShortcutRecordButton setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    _toggleShortcutClearButton = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(toggleShortcutClearClicked:)];
+    _toggleShortcutClearButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _toggleShortcutClearButton.controlSize = NSControlSizeSmall;
+    _toggleShortcutClearButton.bezelStyle = NSBezelStyleRounded;
+    _toggleShortcutClearButton.hidden = YES;
+    [_toggleShortcutClearButton setAccessibilityLabel:@"Clear toggle shortcut"];
+    [_toggleShortcutClearButton setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSView *shortcutTrailing = tf_hstack(@[_shortcutKeycaps, _toggleShortcutRecordButton, _toggleShortcutClearButton], 6.0);
     NSView *controlsGroup = tf_settings_group_with_rows(@[
-        tf_settings_row(tf_label(@"Hold Fn to dictate", rowFont, [NSColor labelColor]), _fnSwitch, 34.0),
-        tf_settings_row(tf_label(@"Toggle dictation", rowFont, [NSColor labelColor]), keycaps, 34.0),
+        tf_settings_row(tf_label(@"Dictation key", rowFont, [NSColor labelColor]), self.dictationKeyPopup, 34.0),
+        tf_settings_row(tf_label(@"Double-tap to toggle", rowFont, [NSColor labelColor]), _doubleTapSwitch, 34.0),
+        tf_settings_row(tf_label(@"Toggle shortcut", rowFont, [NSColor labelColor]), shortcutTrailing, 34.0),
         tf_settings_row(tf_label(@"Auto-paste", rowFont, [NSColor labelColor]), _autoPasteSwitch, 34.0),
     ]);
+
+    _toggleShortcutFeedbackLabel = tf_caption(@"");
+    _toggleShortcutFeedbackLabel.hidden = YES;
+    [_toggleShortcutFeedbackLabel setAccessibilityLabel:@"Toggle shortcut status"];
+    _toggleShortcutFeedbackRow = [[NSView alloc] initWithFrame:NSZeroRect];
+    _toggleShortcutFeedbackRow.translatesAutoresizingMaskIntoConstraints = NO;
+    _toggleShortcutFeedbackRow.hidden = YES;
+    tf_pin_edges(_toggleShortcutFeedbackLabel, _toggleShortcutFeedbackRow, NSEdgeInsetsMake(0.0, 2.0, 0.0, 2.0));
 
     // Permissions group (compact summary + Fix button + real disclosure to per-service actions & repair)
     _permissionsSummaryDot = tf_dot_view(10.0);
@@ -2126,10 +2235,12 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     [footerSpacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSView *footer = tf_hstack(@[_setupBtn, footerSpacer, _moreButton], 8.0);
 
-    NSStackView *stack = tf_vstack(@[deviceGroup, controlsGroup, permGroup, footer], 10.0);
+    NSStackView *stack = tf_vstack(@[deviceGroup, controlsGroup, _toggleShortcutFeedbackRow, permGroup, footer], 10.0);
     for (NSView *v in stack.arrangedSubviews) {
         [v.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     }
+    [stack setCustomSpacing:4.0 afterView:controlsGroup];
+    [stack setCustomSpacing:4.0 afterView:_toggleShortcutFeedbackRow];
     [stack setCustomSpacing:12.0 afterView:permGroup];
 
     NSView *container = [[NSView alloc] initWithFrame:NSZeroRect];
@@ -2151,7 +2262,10 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         self.languageDownloadButton,
         self.microphonePopup,
         self.toggleButton,
-        self.fnSwitch,
+        self.dictationKeyPopup,
+        self.doubleTapSwitch,
+        self.toggleShortcutRecordButton,
+        self.toggleShortcutClearButton,
         self.autoPasteSwitch,
         self.permissionsFixButton,
         self.permissionsDisclosureButton,
@@ -2259,20 +2373,101 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     BOOL prev = self.suspendWindowResize;
     self.suspendWindowResize = YES;
     [super refreshAll];
-    self.fnSwitch.state = tf_setting_fn_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    [self refreshDictationControls];
     self.autoPasteSwitch.state = tf_setting_auto_paste() ? NSControlStateValueOn : NSControlStateValueOff;
     self.suspendWindowResize = prev;
     [self updateWindowHeightAnimated:NO];
 }
 
+- (void)refreshDictationControls {
+    uint32_t key = tf_setting_dictation_key();
+    NSString *pref = [NSString stringWithUTF8String:tf_dictation_key_pref_value(key)];
+    for (NSMenuItem *item in self.dictationKeyPopup.itemArray) {
+        if ([item.representedObject isEqual:pref]) {
+            [self.dictationKeyPopup selectItem:item];
+            break;
+        }
+    }
+    self.dictationKeyPopup.toolTip = self.dictationKeyPopup.titleOfSelectedItem;
+    self.doubleTapSwitch.state = tf_setting_double_tap_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    [self updateToggleShortcutDisplay];
+    if (!self.recordingToggleShortcut) {
+        NSString *err = tf_toggle_shortcut_error_message();
+        if (err.length > 0 &&
+            !tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+            self.toggleShortcutFeedbackRow.hidden) {
+            [self setToggleShortcutFeedback:err color:[NSColor systemOrangeColor]];
+        }
+    }
+}
+
+- (void)setToggleShortcutFeedback:(NSString *)text color:(NSColor *)color {
+    NSString *shown = text ?: @"";
+    self.toggleShortcutFeedbackLabel.stringValue = shown;
+    self.toggleShortcutFeedbackLabel.textColor = color ?: [NSColor secondaryLabelColor];
+    BOOL show = (shown.length > 0);
+    self.toggleShortcutFeedbackLabel.hidden = !show;
+    self.toggleShortcutFeedbackRow.hidden = !show;
+    [self updateWindowHeightAnimated:NO];
+}
+
+- (void)updateToggleShortcutDisplay {
+    TinyFlowToggleShortcut shortcut = tf_setting_toggle_shortcut();
+    BOOL none = tf_toggle_shortcut_is_none(shortcut);
+    for (NSView *view in [self.shortcutKeycaps.arrangedSubviews copy]) {
+        [self.shortcutKeycaps removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSArray<NSString *> *titles = tf_toggle_shortcut_keycap_titles(shortcut);
+    if (titles.count == 0) {
+        [self.shortcutKeycaps addArrangedSubview:[[TFKeycapView alloc] initWithTitle:@"Not set"]];
+    } else {
+        for (NSString *title in titles) {
+            [self.shortcutKeycaps addArrangedSubview:[[TFKeycapView alloc] initWithTitle:title]];
+        }
+    }
+    if (self.recordingToggleShortcut) {
+        [self.shortcutKeycaps setAccessibilityLabel:@"Recording toggle shortcut"];
+        self.shortcutKeycaps.toolTip = @"Press a shortcut with ⌃⌥⇧⌘ or a function key. Press Esc to cancel.";
+        self.toggleShortcutRecordButton.title = @"Press keys…";
+        self.toggleShortcutClearButton.hidden = YES;
+    } else if (none) {
+        [self.shortcutKeycaps setAccessibilityLabel:@"No toggle shortcut set"];
+        self.shortcutKeycaps.toolTip = @"No global toggle shortcut is set.";
+        self.toggleShortcutRecordButton.title = @"Record…";
+        self.toggleShortcutClearButton.hidden = YES;
+    } else {
+        [self.shortcutKeycaps setAccessibilityLabel:
+            [NSString stringWithFormat:@"%@ to toggle dictation", tf_toggle_shortcut_accessibility_label(shortcut)]];
+        self.shortcutKeycaps.toolTip =
+            [NSString stringWithFormat:@"Press %@ to start or stop dictation.", tf_toggle_shortcut_display(shortcut)];
+        self.toggleShortcutRecordButton.title = @"Record…";
+        self.toggleShortcutClearButton.hidden = NO;
+    }
+}
+
+- (void)removeShortcutMonitor {
+    if (self.shortcutMonitor != nil) {
+        [NSEvent removeMonitor:self.shortcutMonitor];
+        self.shortcutMonitor = nil;
+    }
+}
+
+- (void)finishToggleShortcutRecordingWithFeedback:(NSString *)feedback color:(NSColor *)color {
+    self.recordingToggleShortcut = NO;
+    [self removeShortcutMonitor];
+    [self updateToggleShortcutDisplay];
+    [self setToggleShortcutFeedback:feedback color:color];
+}
+
 - (BOOL)hasPendingEnabledPermission {
     AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     BOOL micReady = (mic == AVAuthorizationStatusAuthorized);
-    BOOL fnOn = tf_setting_fn_enabled();
+    BOOL modifierOn = (tf_setting_dictation_key() != TF_DICTATION_KEY_OFF);
     BOOL fnReady = tf_fn_access_ready();
     BOOL axOn = tf_setting_auto_paste();
     BOOL axFullReady = (tf_auto_paste_access_ready() && tf_auto_paste_ax_trusted());
-    return !micReady || (fnOn && !fnReady) || (axOn && !axFullReady);
+    return !micReady || (modifierOn && !fnReady) || (axOn && !axFullReady);
 }
 
 - (void)resetPermissionPollBudget {
@@ -2332,6 +2527,10 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
     [self stopPermissionPolling];
+    if (self.recordingToggleShortcut) {
+        self.recordingToggleShortcut = NO;
+    }
+    [self removeShortcutMonitor];
 }
 
 - (void)setPermissionsExpanded:(BOOL)expanded animated:(BOOL)animated {
@@ -2371,7 +2570,9 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 
     BOOL fnReady = tf_fn_access_ready();
     BOOL fnListenGranted = tf_fn_listen_access_granted();
-    BOOL fnOn = tf_setting_fn_enabled();
+    uint32_t dictationKey = tf_setting_dictation_key();
+    BOOL fnOn = (dictationKey != TF_DICTATION_KEY_OFF);
+    NSString *keyName = tf_dictation_key_name_string(dictationKey);
     NSString *ft = !fnOn ? @"Off"
                  : fnReady ? @"Ready"
                  : fnListenGranted ? @"Listener inactive"
@@ -2381,8 +2582,14 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
                fnReady ? [NSColor systemGreenColor] : fnOn ? [NSColor systemOrangeColor] : [NSColor secondaryLabelColor],
                10.0, ft);
     self.fnStatus.stringValue = ft;
+    self.fnStatus.toolTip = fnOn
+        ? [NSString stringWithFormat:@"Input Monitoring is required for %@.", keyName]
+        : @"Input Monitoring is not required while the dictation key is Off.";
     self.fnBtn.title = fnListenGranted ? @"Retry" : @"Repair…";
     self.fnBtn.hidden = (fnReady || !fnOn);
+    [self.fnBtn setAccessibilityLabel:fnOn
+        ? [NSString stringWithFormat:@"Repair Input Monitoring for %@", keyName]
+        : @"Repair Input Monitoring"];
 
     BOOL postReady = tf_auto_paste_access_ready();
     BOOL axTrusted = tf_auto_paste_ax_trusted();
@@ -2526,14 +2733,94 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     });
 }
 
-- (void)fnToggled:(NSSwitch *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    tf_set_pref_fn(on);
-    if (on && !tf_fn_access_ready()) {
+- (void)dictationKeyChanged:(NSPopUpButton *)sender {
+    uint32_t key = tf_dictation_key_from_pref(tf_popup_value(sender).UTF8String);
+    tf_set_pref_dictation_key(key);
+    if (key != TF_DICTATION_KEY_OFF && !tf_fn_access_ready()) {
         tf_request_fn_access();
         [self resetPermissionPollBudget];
         [self refreshPermissions];
     }
+}
+
+- (void)doubleTapToggled:(NSSwitch *)sender {
+    BOOL on = (sender.state == NSControlStateValueOn);
+    tf_set_pref_double_tap(on);
+}
+
+- (void)toggleShortcutRecordClicked:(id _Nullable)sender {
+    (void)sender;
+    if (self.recordingToggleShortcut) {
+        [self finishToggleShortcutRecordingWithFeedback:@"Recording cancelled."
+                                                    color:[NSColor secondaryLabelColor]];
+        return;
+    }
+    self.recordingToggleShortcut = YES;
+    [self updateToggleShortcutDisplay];
+    [self setToggleShortcutFeedback:@"Press a shortcut with ⌃⌥⇧⌘ or a function key. Press Esc to cancel."
+                                color:[NSColor secondaryLabelColor]];
+    __weak TFSettingsController *weakSelf = self;
+    self.shortcutMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskFlagsChanged)
+                                                                  handler:^NSEvent * _Nullable(NSEvent *event) {
+        TFSettingsController *s = weakSelf;
+        if (s == nil || !s.recordingToggleShortcut) {
+            return event;
+        }
+        if (event.type == NSEventTypeKeyDown) {
+            uint32_t mods = tf_carbon_modifiers_from_cocoa(event.modifierFlags);
+            [s handleToggleShortcutKeyCode:(int32_t)event.keyCode carbonModifiers:mods];
+            return nil;
+        }
+        return nil;
+    }];
+}
+
+- (void)toggleShortcutClearClicked:(id _Nullable)sender {
+    (void)sender;
+    if (self.recordingToggleShortcut) {
+        self.recordingToggleShortcut = NO;
+        [self removeShortcutMonitor];
+    }
+    NSString *error = nil;
+    if (!tf_toggle_shortcut_try_register(-1, 0, &error)) {
+        [self updateToggleShortcutDisplay];
+        [self setToggleShortcutFeedback:(error.length > 0 ? error : @"Could not clear toggle shortcut.")
+                                    color:[NSColor systemOrangeColor]];
+        return;
+    }
+    tf_set_pref_toggle_shortcut(tf_toggle_shortcut_none());
+    [self updateToggleShortcutDisplay];
+    [self setToggleShortcutFeedback:@"Toggle shortcut cleared." color:[NSColor secondaryLabelColor]];
+}
+
+- (BOOL)handleToggleShortcutKeyCode:(int32_t)keycode carbonModifiers:(uint32_t)modifiers {
+    if (!self.recordingToggleShortcut) {
+        return NO;
+    }
+    if (keycode == kVK_Escape) {
+        [self finishToggleShortcutRecordingWithFeedback:@"Recording cancelled."
+                                                    color:[NSColor secondaryLabelColor]];
+        return YES;
+    }
+    TinyFlowToggleShortcut candidate = { keycode, modifiers };
+    if (!tf_toggle_shortcut_is_valid(candidate)) {
+        [self setToggleShortcutFeedback:@"Add ⌃⌥⇧⌘ or use a function key."
+                                    color:[NSColor systemOrangeColor]];
+        return YES;
+    }
+    TinyFlowToggleShortcut previous = tf_setting_toggle_shortcut();
+    NSString *error = nil;
+    if (!tf_toggle_shortcut_try_register(candidate.keycode, candidate.modifiers, &error)) {
+        tf_set_pref_toggle_shortcut(previous);
+        NSString *message = error.length > 0 ? error : @"Shortcut unavailable. Choose another.";
+        [self finishToggleShortcutRecordingWithFeedback:message color:[NSColor systemOrangeColor]];
+        return YES;
+    }
+    tf_set_pref_toggle_shortcut(candidate);
+    [self finishToggleShortcutRecordingWithFeedback:
+        [NSString stringWithFormat:@"Toggle shortcut set to %@.", tf_toggle_shortcut_display(candidate)]
+                                                color:[NSColor secondaryLabelColor]];
+    return YES;
 }
 
 - (void)autoPasteToggled:(NSSwitch *)sender {
@@ -2689,7 +2976,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 @property (nonatomic, strong) NSTextField *stepLabel, *stepHeading;
 @property (nonatomic, strong) NSProgressIndicator *progressIndicator;
 @property (nonatomic, strong) NSButton *backButton, *nextButton, *skipButton;
-@property (nonatomic, strong) NSTextField *micStatus, *fnStatus, *pasteStatus;
+@property (nonatomic, strong) NSTextField *micStatus, *fnStatus, *fnInstructions, *pasteStatus;
 @property (nonatomic, strong) NSButton *micButton, *fnButton, *pasteButton;
 @property (nonatomic, strong) NSView *micRepair, *fnRepair, *pasteRepair;
 @property (nonatomic, strong) NSButton *fnRepairToggle, *pasteRepairToggle;
@@ -2793,16 +3080,16 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 }
 
 - (NSView *)fnPage {
+    self.fnInstructions = tf_caption(@"");
     self.fnStatus = tf_caption(@"");
-    self.fnButton = [self button:@"Allow Fn Shortcut…" action:@selector(requestFnAccess:)];
+    self.fnButton = [self button:@"Allow Shortcut…" action:@selector(requestFnAccess:)];
     self.fnRepairToggle = [self repairToggleWithAction:@selector(toggleFnRepair:) label:@"Input Monitoring troubleshooting"];
     self.fnRepair = [self repairHelp:@"In Input Monitoring, turn on this copy of TinyFlow. If an old entry is already on, remove it and use + to add the running app."
                         openSettings:@selector(openInputMonitoring:)
                          includePath:NO];
     self.fnRepair.hidden = YES;
     return [self pageWithViews:@[
-        tf_caption(@"Hold Fn (Globe) to speak and release it to transcribe. macOS requires Input Monitoring for this shortcut."),
-        self.fnStatus, self.fnButton, self.fnRepairToggle, self.fnRepair,
+        self.fnInstructions, self.fnStatus, self.fnButton, self.fnRepairToggle, self.fnRepair,
     ]];
 }
 
@@ -2920,8 +3207,12 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
         [page.bottomAnchor constraintLessThanOrEqualToAnchor:self.stepHost.bottomAnchor],
     ]];
 
+    uint32_t setupKey = tf_setting_dictation_key();
+    NSString *keyHeading = (setupKey == TF_DICTATION_KEY_OFF)
+        ? @"Set up dictation key"
+        : [NSString stringWithFormat:@"Set up %@", tf_dictation_key_name_string(setupKey)];
     NSArray<NSString *> *headings = @[@"Download the speech model", @"Connect your microphone",
-                                     @"Set up Hold Fn", @"Set up Auto-Paste",
+                                     keyHeading, @"Set up Auto-Paste",
                                      @"Try dictation", @"Start using TinyFlow"];
     self.stepHeading.stringValue = headings[step];
     self.stepLabel.stringValue = [NSString stringWithFormat:@"Step %ld of %ld", (long)step + 1, (long)TFSetupStepCount];
@@ -2950,12 +3241,19 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 - (void)refreshPermissions {
     AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     BOOL micReady = mic == AVAuthorizationStatusAuthorized;
-    BOOL fnOn = tf_setting_fn_enabled();
+    uint32_t dictationKey = tf_setting_dictation_key();
+    BOOL fnOn = (dictationKey != TF_DICTATION_KEY_OFF);
+    NSString *keyName = tf_dictation_key_name_string(dictationKey);
+    BOOL doubleTapEnabled = tf_setting_double_tap_enabled();
     BOOL fnReady = fnOn && tf_fn_access_ready();
     BOOL fnAllowed = fnOn && tf_fn_listen_access_granted();
     BOOL pasteOn = tf_setting_auto_paste();
     BOOL postReady = pasteOn && tf_auto_paste_access_ready();
     BOOL axTrusted = pasteOn && tf_auto_paste_ax_trusted();
+    TinyFlowToggleShortcut toggleShortcut = tf_setting_toggle_shortcut();
+    BOOL toggleSet = !tf_toggle_shortcut_is_none(toggleShortcut);
+    BOOL toggleReady = toggleSet && tf_toggle_shortcut_registered();
+    NSString *toggleDisplay = toggleReady ? tf_toggle_shortcut_display(toggleShortcut) : @"";
 
     self.micStatus.stringValue = micReady ? @"Microphone access allowed."
         : mic == AVAuthorizationStatusNotDetermined ? @"Choose Allow Microphone, then allow access in the macOS prompt."
@@ -2965,13 +3263,27 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     self.micButton.hidden = micReady;
     self.micRepair.hidden = !tf_mic_denied(mic);
 
+    if (!fnOn) {
+        self.fnInstructions.stringValue = @"Dictation key is off in TinyFlow Settings. Choose Right Option (or another key) there to use hold-to-talk and double-tap.";
+    } else if (doubleTapEnabled) {
+        self.fnInstructions.stringValue = [NSString stringWithFormat:
+            @"Hold %@ to speak and release it to transcribe. Double-tap %@ to start or stop. macOS requires Input Monitoring for this shortcut.",
+            keyName, keyName];
+    } else {
+        self.fnInstructions.stringValue = [NSString stringWithFormat:
+            @"Hold %@ to speak and release it to transcribe. macOS requires Input Monitoring for this shortcut.",
+            keyName];
+    }
+
     BOOL fnNeedsAttention = fnOn && !fnReady;
     if (!fnNeedsAttention) self.fnRepairExpanded = NO;
-    self.fnStatus.stringValue = !fnOn ? @"Hold Fn is off in TinyFlow Settings."
-        : fnReady ? @"Ready. TinyFlow can detect Fn."
+    self.fnStatus.stringValue = !fnOn ? @"Dictation key is off in TinyFlow Settings."
+        : fnReady ? [NSString stringWithFormat:@"Ready. TinyFlow can detect %@.", keyName]
         : fnAllowed ? @"Input Monitoring is allowed. Retry the shortcut or reopen TinyFlow."
-        : @"Input Monitoring is required to detect Fn.";
-    self.fnButton.title = fnAllowed ? @"Retry Fn Shortcut" : @"Allow Fn Shortcut…";
+        : [NSString stringWithFormat:@"Input Monitoring is required to detect %@.", keyName];
+    self.fnButton.title = fnAllowed
+        ? [NSString stringWithFormat:@"Retry %@ Shortcut", keyName]
+        : [NSString stringWithFormat:@"Allow %@ Shortcut…", keyName];
     self.fnButton.hidden = !fnNeedsAttention;
     self.fnRepairToggle.hidden = !fnNeedsAttention;
     self.fnRepairToggle.state = self.fnRepairExpanded ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2994,20 +3306,58 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     [self.pasteRepairToggle setAccessibilityValue:self.pasteRepairExpanded ? @"Expanded" : @"Collapsed"];
     self.pasteRepair.hidden = !pasteNeedsAttention || !self.pasteRepairExpanded;
 
-    self.practiceHelp.stringValue = micReady
-        ? @"Click Start Dictation, say a short phrase, then click Stop Dictation. Your transcript stays in this window."
-        : @"Go back to allow microphone access before trying dictation. You can also finish setup and return later.";
+    if (!micReady) {
+        self.practiceHelp.stringValue = @"Go back to allow microphone access before trying dictation. You can also finish setup and return later.";
+    } else if (fnReady) {
+        self.practiceHelp.stringValue = doubleTapEnabled
+            ? [NSString stringWithFormat:@"Click Start Dictation, or hold or double-tap %@. Press Esc to cancel. Your transcript stays in this window.", keyName]
+            : [NSString stringWithFormat:@"Click Start Dictation, or hold %@. Press Esc to cancel. Your transcript stays in this window.", keyName];
+    } else if (toggleReady) {
+        self.practiceHelp.stringValue = [NSString stringWithFormat:@"Click Start Dictation or press %@. Press Esc to cancel. Your transcript stays in this window.", toggleDisplay];
+    } else {
+        self.practiceHelp.stringValue = @"Click Start Dictation, say a short phrase, then click Stop Dictation. Your transcript stays in this window.";
+    }
     self.finishStatus.stringValue = self.practiceSucceeded ? @"Your practice transcript came through."
         : micReady ? @"Microphone access is allowed. You can try dictation anytime."
         : @"Dictation needs microphone access. Turn on TinyFlow in System Settings → Privacy & Security → Microphone.";
-    self.finishShortcut.stringValue = !micReady ? @""
-        : fnReady ? @"Click Done, put your cursor in a text field in another app, then hold Fn (Globe) while you speak. Release Fn to transcribe."
-        : @"Click Done, put your cursor in a text field in another app, then press ⌃⇧Space to start dictation. Press it again to stop.";
+    NSString *finishShortcutText = @"";
+    if (micReady) {
+        if (fnReady) {
+            if (doubleTapEnabled) {
+                finishShortcutText = [NSString stringWithFormat:
+                    @"Click Done, put your cursor in a text field in another app, then hold %@ while you speak, release to transcribe, or double-tap %@ to start and stop.",
+                    keyName, keyName];
+            } else {
+                finishShortcutText = [NSString stringWithFormat:
+                    @"Click Done, put your cursor in a text field in another app, then hold %@ while you speak and release to transcribe.",
+                    keyName];
+            }
+            if (toggleReady) {
+                finishShortcutText = [finishShortcutText stringByAppendingFormat:@" You can also press %@.", toggleDisplay];
+            }
+        } else if (toggleReady) {
+            finishShortcutText = [NSString stringWithFormat:
+                @"Click Done, put your cursor in a text field in another app, then press %@ to start dictation. Press it again to stop.",
+                toggleDisplay];
+        } else if (fnOn) {
+            finishShortcutText = [NSString stringWithFormat:
+                @"Click Done, then use the TinyFlow menu to dictate, or allow Input Monitoring for %@ in Settings.",
+                keyName];
+        } else {
+            finishShortcutText = @"Click Done, then use the TinyFlow menu to dictate, or choose a shortcut in Settings.";
+        }
+    }
+    self.finishShortcut.stringValue = finishShortcutText;
     self.finishShortcut.hidden = !micReady;
     self.finishOutput.stringValue = postReady
         ? @"When the target field can accept a paste, your transcript appears at the cursor."
         : @"To insert the result yourself, choose Copy Last Transcript in the TinyFlow menu and press ⌘V.";
     self.finishOutput.hidden = !micReady;
+    if (self.step == TFSetupFn) {
+        self.stepHeading.stringValue = fnOn
+            ? [NSString stringWithFormat:@"Set up %@", keyName]
+            : @"Set up dictation key";
+    }
 
     switch (self.step) {
         case TFSetupModel:
@@ -3017,7 +3367,11 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
             self.backButton.enabled = NO;
             break;
         case TFSetupMicrophone: self.nextButton.title = micReady ? @"Continue" : @"Continue without Mic"; break;
-        case TFSetupFn: self.nextButton.title = !fnOn || fnReady ? @"Continue" : @"Continue without Fn"; break;
+        case TFSetupFn:
+            self.nextButton.title = !fnOn || fnReady
+                ? @"Continue"
+                : [NSString stringWithFormat:@"Continue without %@", keyName];
+            break;
         case TFSetupAutoPaste: self.nextButton.title = !pasteOn || postReady ? @"Continue" : @"Continue without Auto-Paste"; break;
         case TFSetupPractice: self.nextButton.title = self.practiceSucceeded ? @"Continue" : @"Skip Practice"; break;
         case TFSetupFinish: self.nextButton.title = @"Done"; break;
@@ -3140,8 +3494,29 @@ static void tf_set_pref_mic(NSString *uid) {
     tf_input_preferences_changed();
 }
 
-static void tf_set_pref_fn(BOOL enabled) {
-    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefFnEnabled];
+static void tf_set_pref_dictation_key(uint32_t key) {
+    NSString *value = [NSString stringWithUTF8String:tf_dictation_key_pref_value(key)];
+    [[NSUserDefaults standardUserDefaults] setObject:value forKey:kTFPrefDictationKey];
+    tf_input_preferences_changed();
+    tf_sync_windows();
+}
+
+static void tf_set_pref_double_tap(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefDoubleTapEnabled];
+    tf_input_preferences_changed();
+    tf_sync_windows();
+}
+
+static void tf_set_pref_toggle_shortcut(TinyFlowToggleShortcut shortcut) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (tf_toggle_shortcut_is_none(shortcut)) {
+        [defaults removeObjectForKey:kTFPrefToggleShortcut];
+    } else {
+        char encoded[64];
+        if (tf_toggle_shortcut_encode(shortcut, encoded, sizeof(encoded))) {
+            [defaults setObject:[NSString stringWithUTF8String:encoded] forKey:kTFPrefToggleShortcut];
+        }
+    }
     tf_input_preferences_changed();
     tf_sync_windows();
 }
@@ -3161,9 +3536,32 @@ NSString *tf_setting_microphone_uid(void) {
     return (raw != nil) ? raw : @"";
 }
 
-BOOL tf_setting_fn_enabled(void) {
-    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefFnEnabled];
+uint32_t tf_setting_dictation_key(void) {
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kTFPrefDictationKey];
+    if (stored == nil) {
+        return TF_DICTATION_KEY_RIGHT_OPTION;
+    }
+    return tf_dictation_key_from_pref(stored.UTF8String);
+}
+
+BOOL tf_setting_double_tap_enabled(void) {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefDoubleTapEnabled];
     return (stored != nil) ? [stored boolValue] : YES;
+}
+
+TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) {
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kTFPrefToggleShortcut];
+    TinyFlowToggleShortcut shortcut = tf_toggle_shortcut_none();
+    if (stored == nil || stored.length == 0) {
+        return shortcut;
+    }
+    if (!tf_toggle_shortcut_decode(stored.UTF8String, &shortcut)) {
+        return tf_toggle_shortcut_none();
+    }
+    if (!tf_toggle_shortcut_is_valid(shortcut)) {
+        return tf_toggle_shortcut_none();
+    }
+    return shortcut;
 }
 
 BOOL tf_setting_auto_paste(void) {

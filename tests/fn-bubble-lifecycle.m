@@ -32,7 +32,12 @@ static BOOL gTestStartShouldSucceed = YES;
 static float gTestCaptureLevel = 0.0f;
 static BOOL gTestFnAccessGranted = YES;
 static BOOL gTestFnTapActive = YES;
-static BOOL gTestFnPref = YES;
+static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
+static BOOL gTestDoubleTapEnabled = YES;
+static TinyFlowToggleShortcut gTestToggleShortcut = { -1, 0 };
+static uint32_t gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
+static BOOL gTestTapDoubleTapEnabled = YES;
+static NSUInteger gTestResetGestureCalls = 0;
 static BOOL gTestAutoPastePref = NO;
 static BOOL gTestModelInstalled = YES;
 static NSUInteger gShowSetupCalls = 0;
@@ -197,7 +202,9 @@ NSURL *tf_model_url_for_language(NSString *code) {
     return gTestModelInstalled ? [NSURL fileURLWithPath:@"/mock/model"] : nil;
 }
 NSString *tf_setting_microphone_uid(void) { return @""; }
-BOOL tf_setting_fn_enabled(void) { return gTestFnPref; }
+uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
+BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
+TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 void tf_show_settings(void) {}
 void tf_show_setup(void) { gShowSetupCalls++; }
@@ -228,17 +235,21 @@ void tf_vocabulary_record_transcript(NSString *text, NSString *language) { (void
 NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
 
 void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; (void)s; }
+void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {
+    gTestTapTriggerKey = key;
+    gTestTapDoubleTapEnabled = (double_tap != 0);
+}
 int tf_fn_tap_is_active(void) { return gTestFnTapActive ? 1 : 0; }
 uint32_t tf_fn_tap_status(void) {
-    if (!gTestFnPref) return TF_FN_TAP_DISABLED;
+    if (gTestDictationKey == TF_DICTATION_KEY_OFF) return TF_FN_TAP_DISABLED;
     if (gTestFnTapActive) return TF_FN_TAP_ACTIVE;
     return gTestFnAccessGranted ? TF_FN_TAP_UNAVAILABLE : TF_FN_TAP_PERMISSION_DENIED;
 }
 int tf_fn_tap_access_granted(void) { return gTestFnAccessGranted ? 1 : 0; }
 int tf_fn_tap_request_access(void) { return gTestFnAccessGranted ? 1 : 0; }
 int tf_fn_tap_set_enabled(int enabled) { gTestFnTapActive = (enabled && gTestFnAccessGranted); return gTestFnTapActive ? 1 : 0; }
-int tf_fn_tap_retry(void) { gTestFnTapActive = (gTestFnPref && gTestFnAccessGranted); return gTestFnTapActive ? 1 : 0; }
-void tf_fn_tap_reset_gesture(void) {}
+int tf_fn_tap_retry(void) { gTestFnTapActive = (gTestDictationKey != TF_DICTATION_KEY_OFF && gTestFnAccessGranted); return gTestFnTapActive ? 1 : 0; }
+void tf_fn_tap_reset_gesture(void) { gTestResetGestureCalls++; }
 void tf_fn_tap_shutdown(void) { gTestFnTapActive = NO; }
 
 @implementation TFAudioCapture
@@ -257,6 +268,53 @@ void tf_fn_tap_shutdown(void) { gTestFnTapActive = NO; }
 - (float)currentLevel { return gTestCaptureLevel; }
 @end
 
+static int gTestRegisterHotKeyCalls = 0;
+static int gTestUnregisterHotKeyCalls = 0;
+static UInt32 gTestLastHotKeyCode = 0;
+static UInt32 gTestLastHotKeyMods = 0;
+static UInt32 gTestLastHotKeyID = 0;
+static OSStatus gTestRegisterHotKeyStatus = noErr;
+static BOOL gTestToggleHotKeyActive = NO;
+static BOOL gTestCancelHotKeyActive = NO;
+
+static OSStatus test_install_event_handler(EventTargetRef target, EventHandlerUPP handler,
+                                           ItemCount numTypes, const EventTypeSpec *types,
+                                           void *userData, EventHandlerRef *outRef) {
+    (void)target; (void)handler; (void)numTypes; (void)types; (void)userData;
+    if (outRef != NULL) *outRef = (EventHandlerRef)(uintptr_t)0x2;
+    return noErr;
+}
+static OSStatus test_remove_event_handler(EventHandlerRef handler) { (void)handler; return noErr; }
+static OSStatus test_register_event_hotkey(UInt32 keycode, UInt32 modifiers, EventHotKeyID hkID,
+                                           EventTargetRef target, OptionBits options,
+                                           EventHotKeyRef *outRef) {
+    (void)target; (void)options;
+    gTestRegisterHotKeyCalls++;
+    gTestLastHotKeyCode = keycode;
+    gTestLastHotKeyMods = modifiers;
+    gTestLastHotKeyID = hkID.id;
+    if (gTestRegisterHotKeyStatus != noErr) {
+        if (outRef != NULL) *outRef = NULL;
+        return gTestRegisterHotKeyStatus;
+    }
+    if (hkID.id == 1) gTestToggleHotKeyActive = YES;
+    if (hkID.id == 2) gTestCancelHotKeyActive = YES;
+    if (outRef != NULL) *outRef = (EventHotKeyRef)(uintptr_t)(hkID.id + 0x100);
+    return noErr;
+}
+static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
+    gTestUnregisterHotKeyCalls++;
+    uintptr_t raw = (uintptr_t)ref;
+    if (raw == 0x101) gTestToggleHotKeyActive = NO;
+    if (raw == 0x102) gTestCancelHotKeyActive = NO;
+    return noErr;
+}
+
+#define InstallEventHandler test_install_event_handler
+#define RemoveEventHandler test_remove_event_handler
+#define RegisterEventHotKey test_register_event_hotkey
+#define UnregisterEventHotKey test_unregister_event_hotkey
+
 #define AVCaptureDevice TestBubbleCaptureDevice
 #define NSPasteboard TestBubblePasteboard
 #define NSWorkspace TestBubbleAppWorkspace
@@ -268,6 +326,10 @@ void tf_fn_tap_shutdown(void) { gTestFnTapActive = NO; }
 #pragma clang diagnostic pop
 #undef AXIsProcessTrusted
 #undef CGPreflightPostEventAccess
+#undef UnregisterEventHotKey
+#undef RegisterEventHotKey
+#undef RemoveEventHandler
+#undef InstallEventHandler
 #undef NSWorkspace
 #undef NSPasteboard
 #undef AVCaptureDevice
@@ -306,7 +368,24 @@ static void reset_state(void) {
     gTestCaptureLevel = 0.0f;
     gTestFnAccessGranted = YES;
     gTestFnTapActive = YES;
-    gTestFnPref = YES;
+    gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
+    gTestDoubleTapEnabled = YES;
+    gTestToggleShortcut = tf_toggle_shortcut_none();
+    gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
+    gTestTapDoubleTapEnabled = YES;
+    gTestResetGestureCalls = 0;
+    gTestRegisterHotKeyCalls = 0;
+    gTestUnregisterHotKeyCalls = 0;
+    gTestLastHotKeyCode = 0;
+    gTestLastHotKeyMods = 0;
+    gTestLastHotKeyID = 0;
+    gTestRegisterHotKeyStatus = noErr;
+    gTestToggleHotKeyActive = NO;
+    gTestCancelHotKeyActive = NO;
+    tf_unregister_all_hotkeys();
+    gHotKeyErrorDetail = nil;
+    gHotKeyRegistered = NO;
+    gToggleShortcut = tf_toggle_shortcut_none();
     gTestAutoPastePref = NO;
     gTestModelInstalled = YES;
     gShowSetupCalls = 0;
@@ -489,6 +568,85 @@ static void test_missing_model_blocks_dictation(void) {
           "Missing model must block Fn hold capture and keep the session idle.");
 }
 
+
+static void test_escape_cancel_and_toggle_actions(void) {
+    /* Esc idle is ignored and does not register a global Esc hotkey. */
+    reset_state();
+    tf_perform_escape_cancel();
+    check(gState == TF_READY && gCancelCaptureCalls == 0,
+          "Escape while idle must not cancel or change state.");
+    check(!gTestCancelHotKeyActive && gTestRegisterHotKeyCalls == 0,
+          "Escape hotkey must not be registered while idle.");
+
+    /* Esc during Starting cancels capture and returns to Ready. */
+    reset_state();
+    gState = TF_STARTING;
+    gStatus = TF_STARTING;
+    tf_sync_escape_hotkey();
+    check(gTestCancelHotKeyActive && gTestLastHotKeyCode == kVK_Escape && gTestLastHotKeyMods == 0,
+          "Starting state must register a temporary bare Escape hotkey.");
+    tf_perform_escape_cancel();
+    check(gState == TF_READY && gCancelCaptureCalls == 1,
+          "Escape during Starting must cancel capture and return to Ready.");
+    check(!gTestCancelHotKeyActive, "Escape hotkey must unregister after cancel.");
+
+    /* Esc during hold recording cancels; subsequent trigger release does not finish. */
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Hold must reach Recording before Escape cancel test.");
+    check(gTestCancelHotKeyActive, "Recording state must register temporary Escape hotkey.");
+    NSUInteger finishBefore = gFinishCaptureCalls;
+    tf_perform_escape_cancel();
+    check(gState == TF_READY && gCancelCaptureCalls == 1 && gTestResetGestureCalls >= 1,
+          "Escape during Recording must cancel capture and reset gesture.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    pump(0.1);
+    check(gState == TF_READY && gFinishCaptureCalls == finishBefore && gDeliverCalls == 0,
+          "Modifier release after Escape cancel must not finish or transcribe.");
+    check(!gTestCancelHotKeyActive, "Escape hotkey unregisters when returning to Ready.");
+
+    /* Esc cancels menu/toggle-started recording too. */
+    reset_state();
+    tf_request_dictation_toggle();
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Menu toggle must reach Recording.");
+    tf_perform_escape_cancel();
+    check(gState == TF_READY && gCancelCaptureCalls == 1 && !gHoldOwnedCapture,
+          "Escape must cancel menu-started recording.");
+
+    /* Tap Escape action cancels recording and is ignored while idle. */
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_ESCAPE);
+    pump(0.05);
+    check(gState == TF_READY && gCancelCaptureCalls == 0,
+          "Escape tap action while idle must be ignored.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Hold must reach Recording before tap Escape action.");
+    tf_fn_action_callback(TF_FN_ACTION_ESCAPE);
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY && gCancelCaptureCalls == 1; }),
+          "Escape tap action during Recording must cancel.");
+
+    /* Double-tap toggle action starts and stops dictation. */
+    reset_state();
+    tf_fn_action_callback(TF_FN_ACTION_TOGGLE);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Double-tap TOGGLE action must start dictation from idle.");
+    tf_fn_action_callback(TF_FN_ACTION_TOGGLE);
+    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
+          "Double-tap TOGGLE action must stop/transcribe while recording.");
+
+    /* Missing model blocks double-tap toggle too. */
+    reset_state();
+    gTestModelInstalled = NO;
+    tf_fn_action_callback(TF_FN_ACTION_TOGGLE);
+    check(wait_until(1.0, ^BOOL { return gShowSetupCalls == 1; }),
+          "Double-tap toggle without model must show onboarding.");
+    check(gState == TF_READY && gStartCaptureCalls == 0,
+          "Missing model must block double-tap capture.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -497,7 +655,8 @@ int main(void) {
         test_hold_release_transcribe_deliver_and_suppress();
         test_cancel_failure_and_tap_shutdown();
         test_missing_model_blocks_dictation();
-        puts("Fn bubble lifecycle, timing, suppression, and fallback tests passed.");
+        test_escape_cancel_and_toggle_actions();
+        puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;
 }

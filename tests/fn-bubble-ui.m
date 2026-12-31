@@ -68,6 +68,7 @@ static float test_level_provider(void) { return gTestAudioLevel; }
 }
 - (void)setBool:(BOOL)value forKey:(NSString *)key { self.store[key] = @(value); }
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key { self.store[key] = @(value); }
+- (void)removeObjectForKey:(NSString *)key { [self.store removeObjectForKey:key]; }
 @end
 
 @interface TestBubbleWorkspace : NSObject
@@ -102,6 +103,12 @@ void tf_request_fn_access(void) {}
 void tf_prompt_accessibility(void) {}
 BOOL tf_fn_access_ready(void) { return gTestFnReady; }
 BOOL tf_fn_listen_access_granted(void) { return gTestFnReady; }
+BOOL tf_toggle_shortcut_try_register(int32_t keycode, uint32_t modifiers, NSString * _Nullable * _Nullable errorMessage) {
+    (void)keycode; (void)modifiers; (void)errorMessage;
+    return YES;
+}
+BOOL tf_toggle_shortcut_registered(void) { return NO; }
+NSString * _Nullable tf_toggle_shortcut_error_message(void) { return nil; }
 BOOL tf_auto_paste_access_ready(void) { return gTestAXReady; }
 BOOL tf_auto_paste_ax_trusted(void) { return gTestAXReady; }
 void tf_input_preferences_changed(void) {}

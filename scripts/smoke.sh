@@ -242,18 +242,26 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
     -framework Foundation -o "$tmp/auto-paste"
 "$tmp/auto-paste"
 
-echo "Running Fn gesture state-machine test..."
+echo "Running modifier gesture state-machine test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
     -I "$root/include" -fobjc-arc \
-    "$root/tests/fn-gesture.c" "$root/native/hotkey.m" \
+    "$root/tests/fn-gesture.c" "$root/native/hotkey.m" "$root/native/shortcuts.m" \
     -framework ApplicationServices -framework Carbon -framework Foundation \
     -o "$tmp/fn-gesture"
 "$tmp/fn-gesture"
 
-echo "Running Fn event-tap readiness, retry, and recovery test..."
+echo "Running shortcut model, validation, display, and encoding test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
+    -I "$root/include" -fobjc-arc \
+    "$root/tests/shortcuts.m" "$root/native/shortcuts.m" \
+    -framework Carbon -framework Foundation \
+    -o "$tmp/shortcuts"
+"$tmp/shortcuts"
+
+echo "Running modifier event-tap readiness, retry, and recovery test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra \
     -I "$root/include" -I "$root/native" -fobjc-arc \
-    "$root/tests/fn-tap.m" \
+    "$root/tests/fn-tap.m" "$root/native/shortcuts.m" \
     -framework ApplicationServices -framework Carbon -framework CoreFoundation -framework Foundation \
     -o "$tmp/fn-tap"
 "$tmp/fn-tap"
@@ -267,15 +275,15 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -fobjc-arc \
 
 echo "Running permissions defaults, migration, and action test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
-    -I "$root/include" "$root/tests/permissions.m" \
+    -I "$root/include" "$root/tests/permissions.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework ApplicationServices \
-    -framework QuartzCore -o "$tmp/permissions"
+    -framework Carbon -framework QuartzCore -framework Foundation -o "$tmp/permissions"
 "$tmp/permissions"
 
-echo "Running permissions paste-dispatch and Fn fallback test..."
+echo "Running permissions paste-dispatch and shortcut fallback test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" -I "$root/native" \
-    "$root/tests/permissions-paste.m" "$root/native/paste.m" \
+    "$root/tests/permissions-paste.m" "$root/native/paste.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework ApplicationServices \
     -framework Carbon -framework Foundation -o "$tmp/permissions-paste"
 "$tmp/permissions-paste"
@@ -283,16 +291,17 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
 echo "Running Fn bubble UI, waveform, Reduce Motion, and audio level test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" \
-    "$root/tests/fn-bubble-ui.m" "$root/native/audio.m" \
+    "$root/tests/fn-bubble-ui.m" "$root/native/audio.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework AudioToolbox \
-    -framework CoreAudio -framework ApplicationServices -framework QuartzCore \
+    -framework CoreAudio -framework ApplicationServices -framework Carbon \
+    -framework QuartzCore -framework Foundation \
     -o "$tmp/fn-bubble-ui"
 "$tmp/fn-bubble-ui"
 
 echo "Running Fn bubble lifecycle, timing, and suppression test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" -I "$root/native" \
-    "$root/tests/fn-bubble-lifecycle.m" "$root/native/paste.m" \
+    "$root/tests/fn-bubble-lifecycle.m" "$root/native/paste.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework ApplicationServices \
     -framework Carbon -framework Foundation -o "$tmp/fn-bubble-lifecycle"
 "$tmp/fn-bubble-lifecycle"
@@ -328,4 +337,4 @@ if [[ -f "$sums" ]]; then
 fi
 
 echo "PASS: TinyFlow $version ($build_version) permission-free smoke test succeeded."
-echo "Note: physical Fn hold and live synthetic Cmd+V auto-paste are not exercised by smoke.sh."
+echo "Note: physical modifier hold/double-tap, live Carbon shortcut conflicts, and live synthetic Cmd+V auto-paste are not exercised by smoke.sh."

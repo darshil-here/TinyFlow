@@ -258,6 +258,7 @@ static void reset_mocks(void) {
     gActionCount = 0;
     gStatusNotifyCount = 0;
     tf_fn_tap_configure(on_action, on_status);
+    tf_fn_tap_set_trigger(TF_DICTATION_KEY_RIGHT_OPTION, 0);
 }
 
 static void test_disabled_and_denied_states(void) {
@@ -338,7 +339,7 @@ static void test_stale_timeout_teardown_cannot_kill_new_tap(void) {
     CGEventRef sentinelEvent = (CGEventRef)&dummyEvent;
 
     /* Start a hold, then simulate timeout where re-enable fails. */
-    MockEvent fnDown = { kVK_Function, kCGEventFlagMaskSecondaryFn };
+    MockEvent fnDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
     CGEventRef ret = cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnDown, gLastTapUserInfo);
     check(ret == (CGEventRef)&fnDown, "Callback must return event unmodified.");
     check(gActionCount == 1 && gActions[0] == TF_FN_ACTION_HOLD_START,
@@ -363,8 +364,8 @@ static void test_stale_timeout_teardown_cannot_kill_new_tap(void) {
     check(gStatusNotifyCount == notifyBeforeDrain,
           "Stale timeout teardown must not emit spurious status notification.");
 
-    /* Second Fn hold + release after recovery works cleanly. */
-    MockEvent fnUp = { kVK_Function, 0 };
+    /* Second hold + release after recovery works cleanly. */
+    MockEvent fnUp = { kVK_RightOption, 0 };
     cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnUp, gLastTapUserInfo);
     check(gActionCount == 2, "Unpaired Fn release after timeout must emit no action.");
     cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnDown, gLastTapUserInfo);
@@ -401,7 +402,7 @@ static void test_user_disabled_status_distinction(void) {
     CGEventRef sentinelEvent = (CGEventRef)&dummyEvent;
 
     /* Case 1: Disabled by user input while preflight is STILL granted -> UNAVAILABLE. */
-    MockEvent fnDown = { kVK_Function, kCGEventFlagMaskSecondaryFn };
+    MockEvent fnDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
     cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnDown, gLastTapUserInfo);
     gActiveMockTap->enabled = 0;
     cb(proxy, kCGEventTapDisabledByUserInput, sentinelEvent, gLastTapUserInfo);
@@ -426,12 +427,90 @@ static void test_user_disabled_status_distinction(void) {
     check(gInvalidateCalls >= 1, "Revoked permission teardown must invalidate tap.");
 }
 
+
+static void test_trigger_configuration_double_tap_and_escape(void) {
+    reset_mocks();
+    gMockPreflight = true;
+    tf_fn_tap_set_trigger(TF_DICTATION_KEY_RIGHT_OPTION, 1);
+    check(tf_fn_tap_set_enabled(1) == 1, "Configured Right Option tap must activate.");
+    CGEventTapCallBack cb = gLastTapCallback;
+    check(cb != NULL, "Callback must be captured.");
+    int dummyProxy = 0;
+    CGEventTapProxy proxy = (CGEventTapProxy)&dummyProxy;
+
+    MockEvent leftDown = { kVK_Option, kCGEventFlagMaskAlternate };
+    MockEvent leftUp = { kVK_Option, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftUp, gLastTapUserInfo);
+    check(gActionCount == 0, "Left Option must not fire when Right Option is configured.");
+
+    MockEvent rightDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
+    MockEvent rightUp = { kVK_RightOption, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightUp, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightUp, gLastTapUserInfo);
+    check(gActionCount == 4 &&
+          gActions[0] == TF_FN_ACTION_HOLD_START &&
+          gActions[1] == TF_FN_ACTION_HOLD_END &&
+          gActions[2] == TF_FN_ACTION_HOLD_START &&
+          gActions[3] == TF_FN_ACTION_TOGGLE,
+          "Double-tap through callback must emit HOLD_START/HOLD_END then TOGGLE.");
+
+    MockEvent escDown = { kVK_Escape, 0 };
+    cb(proxy, kCGEventKeyDown, (CGEventRef)&escDown, gLastTapUserInfo);
+    check(gActionCount == 5 && gActions[4] == TF_FN_ACTION_ESCAPE,
+          "Escape key down through callback must emit ESCAPE.");
+
+    /* Reconfiguring trigger resets gesture and cancels an active hold. */
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightDown, gLastTapUserInfo);
+    int before = gActionCount;
+    tf_fn_tap_set_trigger(TF_DICTATION_KEY_LEFT_OPTION, 1);
+    check(gActionCount == before + 1 && gActions[before] == TF_FN_ACTION_CANCEL,
+          "Changing trigger while held must cancel the active hold.");
+    int afterCancel = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightUp, gLastTapUserInfo);
+    check(gActionCount == afterCancel, "Old trigger release after reconfigure emits no action.");
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftUp, gLastTapUserInfo);
+    check(gActionCount == afterCancel + 2 &&
+          gActions[afterCancel] == TF_FN_ACTION_HOLD_START &&
+          gActions[afterCancel + 1] == TF_FN_ACTION_HOLD_END,
+          "Reconfigured Left Option trigger must work immediately.");
+}
+
+
+static void test_default_trigger_is_right_option_double_tap(void) {
+    reset_mocks();
+    tf_fn_tap_shutdown();
+    tf_fn_tap_configure(on_action, on_status);
+    gMockPreflight = true;
+    check(tf_fn_tap_set_enabled(1) == 1, "Default tap must activate with preflight granted.");
+    CGEventTapCallBack cb = gLastTapCallback;
+    int dummyProxy = 0;
+    CGEventTapProxy proxy = (CGEventTapProxy)&dummyProxy;
+    MockEvent rightDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
+    MockEvent rightUp = { kVK_RightOption, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightUp, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightUp, gLastTapUserInfo);
+    check(gActionCount == 4 &&
+          gActions[0] == TF_FN_ACTION_HOLD_START &&
+          gActions[1] == TF_FN_ACTION_HOLD_END &&
+          gActions[2] == TF_FN_ACTION_HOLD_START &&
+          gActions[3] == TF_FN_ACTION_TOGGLE,
+          "Default controller must use Right Option with double-tap ON.");
+}
+
 int main(void) {
     test_disabled_and_denied_states();
     test_granted_but_unavailable_and_retry();
     test_stale_timeout_teardown_cannot_kill_new_tap();
     test_user_disabled_status_distinction();
+    test_trigger_configuration_double_tap_and_escape();
+    test_default_trigger_is_right_option_double_tap();
     tf_fn_tap_shutdown();
-    puts("Fn tap readiness, retry, generation-guard, and recovery tests passed.");
+    puts("Modifier tap readiness, retry, generation-guard, double-tap, and recovery tests passed.");
     return EXIT_SUCCESS;
 }

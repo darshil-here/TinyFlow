@@ -38,7 +38,11 @@ static NSUInteger gTestAXTrustedPromptCalls = 0;
 static BOOL gTestSecureEventInput = NO;
 
 static BOOL gTestAutoPastePref = YES;
-static BOOL gTestFnPref = YES;
+static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
+static BOOL gTestDoubleTapEnabled = YES;
+static TinyFlowToggleShortcut gTestToggleShortcut = { -1, 0 };
+static uint32_t gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
+static BOOL gTestTapDoubleTapEnabled = YES;
 static BOOL gTestFnAccessGranted = NO;
 static BOOL gTestFnTapActive = NO;
 static BOOL gTestFnRequestResult = NO;
@@ -283,7 +287,9 @@ NSString *tf_setting_language(void) { return @"en"; }
 NSString *tf_model_canonical_language(NSString *code) { return code ?: @"en"; }
 NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
 NSString *tf_setting_microphone_uid(void) { return @""; }
-BOOL tf_setting_fn_enabled(void) { return gTestFnPref; }
+uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
+BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
+TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 void tf_show_settings(void) {}
 void tf_show_setup(void) {}
@@ -308,9 +314,13 @@ void tf_vocabulary_record_transcript(NSString *text, NSString *language) { (void
 NSString *tf_agent_context(NSRunningApplication *application) { (void)application; return @""; }
 
 void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; (void)s; }
+void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {
+    gTestTapTriggerKey = key;
+    gTestTapDoubleTapEnabled = (double_tap != 0);
+}
 int tf_fn_tap_is_active(void) { return gTestFnTapActive ? 1 : 0; }
 uint32_t tf_fn_tap_status(void) {
-    if (!gTestFnPref) return TF_FN_TAP_DISABLED;
+    if (gTestDictationKey == TF_DICTATION_KEY_OFF) return TF_FN_TAP_DISABLED;
     if (gTestFnTapActive) return TF_FN_TAP_ACTIVE;
     return gTestFnAccessGranted ? TF_FN_TAP_UNAVAILABLE : TF_FN_TAP_PERMISSION_DENIED;
 }
@@ -330,7 +340,7 @@ int tf_fn_tap_set_enabled(int enabled) {
 }
 int tf_fn_tap_retry(void) {
     gTestFnRetryCalls++;
-    gTestFnTapActive = (gTestFnPref && gTestFnAccessGranted);
+    gTestFnTapActive = (gTestDictationKey != TF_DICTATION_KEY_OFF && gTestFnAccessGranted);
     return gTestFnTapActive ? 1 : 0;
 }
 void tf_fn_tap_reset_gesture(void) {}
@@ -345,6 +355,55 @@ void tf_fn_tap_shutdown(void) {}
 - (void)cancel {}
 - (float)currentLevel { return 0.0f; }
 @end
+
+static int gTestRegisterHotKeyCalls = 0;
+static int gTestUnregisterHotKeyCalls = 0;
+static UInt32 gTestLastHotKeyCode = 0;
+static UInt32 gTestLastHotKeyMods = 0;
+static UInt32 gTestLastHotKeyID = 0;
+static OSStatus gTestRegisterHotKeyStatus = noErr;
+static int32_t gTestFailRegisterKeycode = -1;
+static BOOL gTestToggleHotKeyActive = NO;
+static BOOL gTestCancelHotKeyActive = NO;
+
+static OSStatus test_install_event_handler(EventTargetRef target, EventHandlerUPP handler,
+                                           ItemCount numTypes, const EventTypeSpec *types,
+                                           void *userData, EventHandlerRef *outRef) {
+    (void)target; (void)handler; (void)numTypes; (void)types; (void)userData;
+    if (outRef != NULL) *outRef = (EventHandlerRef)(uintptr_t)0x2;
+    return noErr;
+}
+static OSStatus test_remove_event_handler(EventHandlerRef handler) { (void)handler; return noErr; }
+static OSStatus test_register_event_hotkey(UInt32 keycode, UInt32 modifiers, EventHotKeyID hkID,
+                                           EventTargetRef target, OptionBits options,
+                                           EventHotKeyRef *outRef) {
+    (void)target; (void)options;
+    gTestRegisterHotKeyCalls++;
+    gTestLastHotKeyCode = keycode;
+    gTestLastHotKeyMods = modifiers;
+    gTestLastHotKeyID = hkID.id;
+    if (gTestRegisterHotKeyStatus != noErr &&
+        (gTestFailRegisterKeycode < 0 || (int32_t)keycode == gTestFailRegisterKeycode)) {
+        if (outRef != NULL) *outRef = NULL;
+        return gTestRegisterHotKeyStatus;
+    }
+    if (hkID.id == 1) gTestToggleHotKeyActive = YES;
+    if (hkID.id == 2) gTestCancelHotKeyActive = YES;
+    if (outRef != NULL) *outRef = (EventHotKeyRef)(uintptr_t)(hkID.id + 0x100);
+    return noErr;
+}
+static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
+    gTestUnregisterHotKeyCalls++;
+    uintptr_t raw = (uintptr_t)ref;
+    if (raw == 0x101) gTestToggleHotKeyActive = NO;
+    if (raw == 0x102) gTestCancelHotKeyActive = NO;
+    return noErr;
+}
+
+#define InstallEventHandler test_install_event_handler
+#define RemoveEventHandler test_remove_event_handler
+#define RegisterEventHotKey test_register_event_hotkey
+#define UnregisterEventHotKey test_unregister_event_hotkey
 
 #define NSPasteboard TestPasteboard
 #define NSWorkspace TestWorkspace
@@ -380,6 +439,10 @@ void tf_fn_tap_shutdown(void) {}
 #undef CGPreflightPostEventAccess
 #undef NSWorkspace
 #undef NSPasteboard
+#undef UnregisterEventHotKey
+#undef RegisterEventHotKey
+#undef RemoveEventHandler
+#undef InstallEventHandler
 
 static void check(BOOL condition, const char *message) {
     if (!condition) {
@@ -409,7 +472,11 @@ static void reset_env(void) {
     gTestSecureEventInput = NO;
 
     gTestAutoPastePref = YES;
-    gTestFnPref = YES;
+    gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
+    gTestDoubleTapEnabled = YES;
+    gTestToggleShortcut = tf_toggle_shortcut_none();
+    gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
+    gTestTapDoubleTapEnabled = YES;
     gTestFnAccessGranted = NO;
     gTestFnTapActive = NO;
     gTestFnRequestResult = NO;
@@ -417,6 +484,19 @@ static void reset_env(void) {
     gTestFnSetEnabledCalls = 0;
     gTestFnRetryCalls = 0;
     gTestLastFnSetEnabled = -1;
+    gTestRegisterHotKeyCalls = 0;
+    gTestUnregisterHotKeyCalls = 0;
+    gTestLastHotKeyCode = 0;
+    gTestLastHotKeyMods = 0;
+    gTestLastHotKeyID = 0;
+    gTestRegisterHotKeyStatus = noErr;
+    gTestFailRegisterKeycode = -1;
+    gTestToggleHotKeyActive = NO;
+    gTestCancelHotKeyActive = NO;
+    tf_unregister_all_hotkeys();
+    gHotKeyErrorDetail = nil;
+    gHotKeyRegistered = NO;
+    gToggleShortcut = tf_toggle_shortcut_none();
     gTestOpenedURL = nil;
     gTestOpenedURLCalls = 0;
 
@@ -438,7 +518,6 @@ static void reset_env(void) {
     gReadyDelivery = nil;
     gLastTranscript = nil;
     gLastOutcomeDetail = nil;
-    gHotKeyRegistered = YES;
     gStatus = TF_DONE;
     tf_cancel_pending_paste_restore();
 }
@@ -730,44 +809,53 @@ static void test_paste_denied_and_focus_fallbacks(void) {
 }
 
 static void test_fn_fallback_and_explicit_request(void) {
-    /* Denied Input Monitoring: never prompts on preference sync, hotkey hint stays available. */
+    /* Denied Input Monitoring: never prompts on preference sync; default Right Option configured. */
     reset_env();
-    gTestFnPref = YES;
+    gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
+    gTestDoubleTapEnabled = YES;
+    gTestToggleShortcut = tf_toggle_shortcut_none();
     gTestFnAccessGranted = NO;
     gTestFnTapActive = NO;
-    gHotKeyRegistered = YES;
 
-    check(tf_fn_access_ready() == NO, "Fn readiness must be NO when tap is inactive.");
+    check(tf_fn_access_ready() == NO, "Modifier readiness must be NO when tap is inactive.");
+    tf_sync_toggle_hotkey_from_pref();
+    check(gTestRegisterHotKeyCalls == 0 && !gHotKeyRegistered,
+          "No Carbon toggle shortcut may be registered by default.");
     tf_input_preferences_changed();
     check(gTestFnSetEnabledCalls == 1 && gTestLastFnSetEnabled == 1,
-          "Preference sync should attempt quiet tap setup when Fn is enabled.");
+          "Preference sync should attempt quiet tap setup when a dictation key is enabled.");
+    check(gTestTapTriggerKey == TF_DICTATION_KEY_RIGHT_OPTION && gTestTapDoubleTapEnabled == YES,
+          "Preference sync should configure Right Option with double-tap enabled.");
     check(gTestFnRequestCalls == 0,
           "Preference sync must never call tf_fn_tap_request_access implicitly.");
-    check([tf_shortcut_hint() containsString:@"⌃⇧Space"],
-          "Shortcut hint must fall back to ⌃⇧Space when Fn tap is inactive.");
+    check([tf_shortcut_hint() isEqualToString:@""],
+          "No active shortcut hint when Input Monitoring is missing and no toggle combo is configured.");
+    NSString *idleDetail = tf_status_detail(TF_READY);
+    check([idleDetail containsString:@"Input Monitoring"] && [idleDetail containsString:@"Right Option"] &&
+          [idleDetail containsString:@"menu"],
+          "Idle status must explain missing Input Monitoring for Right Option and offer the menu.");
 
-    /* Explicit Fn request denied opens Privacy_ListenEvent. */
+    /* Explicit Input Monitoring request denied opens Privacy_ListenEvent. */
     gTestFnRequestResult = NO;
     tf_request_fn_access();
     check(gTestFnRequestCalls == 1, "Explicit tf_request_fn_access must request access.");
     check(gTestOpenedURLCalls == 1 && [gTestOpenedURL containsString:@"Privacy_ListenEvent"],
-          "Denied Fn access request must open Privacy_ListenEvent.");
+          "Denied access request must open Privacy_ListenEvent.");
 
-    /* Explicit Fn request granted activates tap quietly without opening System Settings. */
+    /* Explicit request granted activates tap quietly without opening System Settings. */
     reset_env();
-    gTestFnPref = YES;
     gTestFnAccessGranted = NO;
     gTestFnRequestResult = YES;
     tf_request_fn_access();
-    check(gTestFnRequestCalls == 1, "Explicit Fn request must invoke tf_fn_tap_request_access when not yet granted.");
-    check(tf_fn_access_ready() == YES, "Fn readiness must turn YES once granted and tap active.");
-    check(gTestOpenedURLCalls == 0, "Granted Fn access must not open System Settings.");
-    check([tf_shortcut_hint() containsString:@"Fn"],
-          "Shortcut hint should advertise Hold Fn once tap is active.");
+    check(gTestFnRequestCalls == 1, "Explicit request must invoke tf_fn_tap_request_access when not yet granted.");
+    check(tf_fn_access_ready() == YES, "Readiness must turn YES once granted and tap active.");
+    check(gTestOpenedURLCalls == 0, "Granted access must not open System Settings.");
+    check([tf_shortcut_hint() containsString:@"Right Option"] &&
+          [tf_shortcut_hint() containsString:@"double-tap"],
+          "Shortcut hint should advertise Right Option hold and double-tap once tap is active.");
 
     /* Preflight granted but live tap stays inactive -> retries quietly via tf_fn_tap_retry without re-prompting. */
     reset_env();
-    gTestFnPref = YES;
     gTestFnAccessGranted = YES;
     gTestFnTapActive = NO;
     gTestFnRequestCalls = 0;
@@ -778,6 +866,100 @@ static void test_fn_fallback_and_explicit_request(void) {
           "Must retry quiet tap setup via tf_fn_tap_retry when listen preflight is granted but tap is inactive.");
     check(gTestOpenedURLCalls == 0,
           "Must not open System Settings when listen preflight is already granted.");
+
+    /* Custom key and Off reconfigure the tap live. */
+    reset_env();
+    gTestDictationKey = TF_DICTATION_KEY_LEFT_OPTION;
+    gTestDoubleTapEnabled = NO;
+    gTestFnAccessGranted = YES;
+    tf_input_preferences_changed();
+    check(gTestTapTriggerKey == TF_DICTATION_KEY_LEFT_OPTION && gTestTapDoubleTapEnabled == NO,
+          "Custom dictation key and double-tap preference must be pushed to the tap.");
+    check(tf_fn_access_ready() == YES, "Custom key tap becomes active when access is granted.");
+    check([tf_shortcut_hint() containsString:@"Hold Left Option"] &&
+          ![tf_shortcut_hint() containsString:@"double-tap"],
+          "Hint must reflect custom key and double-tap OFF.");
+
+    gTestDictationKey = TF_DICTATION_KEY_OFF;
+    tf_input_preferences_changed();
+    check(gTestLastFnSetEnabled == 0 && tf_fn_tap_status() == TF_FN_TAP_DISABLED &&
+          tf_fn_access_ready() == NO,
+          "Off must disable the modifier tap and its Input Monitoring requirement.");
+    check([tf_shortcut_hint() isEqualToString:@""], "Off with no combo produces no shortcut hint.");
+    check([tf_status_detail(TF_READY) containsString:@"No shortcut is set"],
+          "Off with no combo must show a clear no-shortcut hint.");
+}
+
+static void test_toggle_shortcut_registration_and_conflict(void) {
+    reset_env();
+    gTestFnAccessGranted = YES;
+    gTestFnTapActive = YES;
+    NSString *error = nil;
+    check(tf_toggle_shortcut_try_register(kVK_Space, (uint32_t)(controlKey | shiftKey), &error) == YES,
+          "Registering Control+Shift+Space must succeed with mocked Carbon.");
+    check(error == nil && gHotKeyRegistered && gTestToggleHotKeyActive,
+          "Successful registration must mark the toggle hotkey active.");
+    check(gToggleShortcut.keycode == kVK_Space &&
+          gToggleShortcut.modifiers == (uint32_t)(controlKey | shiftKey),
+          "Registered toggle shortcut must be tracked.");
+    check(gTestLastHotKeyCode == (UInt32)kVK_Space &&
+          gTestLastHotKeyMods == (uint32_t)(controlKey | shiftKey) &&
+          gTestLastHotKeyID == 1,
+          "Carbon registration must use the recorded keycode, modifiers, and toggle ID.");
+    check([tf_shortcut_hint() containsString:@"⌃⇧Space"] &&
+          [tf_shortcut_hint() containsString:@"Right Option"],
+          "Hint must combine active modifier shortcut and configured toggle combo.");
+
+    /* Conflict/failure must revert to the previous registered combo. */
+    gTestRegisterHotKeyStatus = eventHotKeyExistsErr;
+    gTestFailRegisterKeycode = kVK_ANSI_K;
+    int registersBefore = gTestRegisterHotKeyCalls;
+    error = nil;
+    check(tf_toggle_shortcut_try_register(kVK_ANSI_K, (uint32_t)cmdKey, &error) == NO,
+          "Conflict must fail registration.");
+    check(error.length > 0 && [error containsString:@"unavailable"],
+          "Conflict must return clear feedback.");
+    check(gHotKeyRegistered && gTestToggleHotKeyActive &&
+          gToggleShortcut.keycode == kVK_Space &&
+          gToggleShortcut.modifiers == (uint32_t)(controlKey | shiftKey),
+          "Conflict must revert to the previous registered combo.");
+    check(gTestRegisterHotKeyCalls >= registersBefore + 2,
+          "Conflict path must attempt new registration and restore the previous one.");
+
+    /* Invalid combos never reach Carbon. */
+    gTestRegisterHotKeyStatus = noErr;
+    gTestFailRegisterKeycode = -1;
+    int registersBeforeInvalid = gTestRegisterHotKeyCalls;
+    error = nil;
+    check(tf_toggle_shortcut_try_register(kVK_ANSI_A, 0, &error) == NO,
+          "Bare letter must be rejected.");
+    check(error.length > 0 && gTestRegisterHotKeyCalls == registersBeforeInvalid,
+          "Invalid combo must not call RegisterEventHotKey.");
+
+    /* Clear unregisters and marks off. */
+    error = nil;
+    check(tf_toggle_shortcut_try_register(-1, 0, &error) == YES,
+          "Clearing toggle shortcut must succeed.");
+    check(!gHotKeyRegistered && !gTestToggleHotKeyActive && tf_toggle_shortcut_is_none(gToggleShortcut),
+          "Clearing must unregister and clear tracked shortcut.");
+}
+
+static void test_escape_hotkey_registration_lifecycle(void) {
+    reset_env();
+    tf_sync_escape_hotkey_for_active(NO);
+    check(!gTestCancelHotKeyActive && gTestRegisterHotKeyCalls == 0,
+          "Inactive state must not register the Escape hotkey.");
+    tf_sync_escape_hotkey_for_active(YES);
+    check(gTestCancelHotKeyActive && gTestLastHotKeyCode == (UInt32)kVK_Escape &&
+          gTestLastHotKeyMods == 0 && gTestLastHotKeyID == 2,
+          "Active recording state must register bare Escape with cancel ID.");
+    int registersAfterFirst = gTestRegisterHotKeyCalls;
+    tf_sync_escape_hotkey_for_active(YES);
+    check(gTestRegisterHotKeyCalls == registersAfterFirst,
+          "Escape registration must be idempotent while active.");
+    tf_sync_escape_hotkey_for_active(NO);
+    check(!gTestCancelHotKeyActive && gTestUnregisterHotKeyCalls >= 1,
+          "Leaving recording must unregister the temporary Escape hotkey.");
 }
 
 static void test_menu_prompts_version_and_diagnostics(void) {
@@ -811,7 +993,7 @@ static void test_menu_prompts_version_and_diagnostics(void) {
         TF_READY, TF_STARTING, TF_RECORDING, TF_TRANSCRIBING,
         TF_MICROPHONE_ERROR, TF_EMPTY, TF_RECOGNITION_ERROR, TF_DONE, TF_HOTKEY_ERROR
     };
-    gTestFnPref = YES;
+    gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestFnAccessGranted = NO;
     gTestFnTapActive = NO;
     gTestAutoPastePref = YES;
@@ -865,22 +1047,29 @@ static void test_menu_prompts_version_and_diagnostics(void) {
     /* 5. Build identity label & diagnostics remain available for Settings/Setup. */
     check(tf_bundle_version_label().length > 0,
           "Bundle version label must remain available for Settings.");
+    TinyFlowToggleShortcut diagCombo = { kVK_Space, (uint32_t)(controlKey | shiftKey) };
     NSString *diag = tf_format_diagnostics(@"0.2.0 (2)",
                                            @"/tmp/TinyFlow.app",
                                            4242,
                                            AVAuthorizationStatusAuthorized,
-                                           YES, YES, NO,
+                                           TF_DICTATION_KEY_RIGHT_OPTION,
+                                           YES,
+                                           YES, NO,
                                            YES, NO, YES,
+                                           diagCombo,
                                            YES);
     check([diag containsString:@"0.2.0 (2)"] &&
           [diag containsString:@"4242"] &&
           [diag containsString:@"/tmp/TinyFlow.app"] &&
+          [diag containsString:@"Dictation Key: Right Option"] &&
+          [diag containsString:@"Double-tap: ON"] &&
           [diag containsString:@"Listen preflight: Allowed"] &&
           [diag containsString:@"Event tap: Inactive"] &&
+          [diag containsString:@"Toggle Shortcut (⌃⇧Space): Registered"] &&
           [diag containsString:@"Post-event preflight: Denied"] &&
           [diag containsString:@"Accessibility trust: Trusted"] &&
           ![diag containsString:@"SECRET_PHRASE_SHOULD_NOT_DIAG"],
-          "Diagnostics must include version, PID, app path, split flags, and zero user text.");
+          "Diagnostics must include version, PID, app path, shortcut config, split flags, and zero user text.");
 
     /* 6. Multi-representation PNG loader produces bounded 22pt image with 1x and @2x reps. */
     NSString *tmpBundleDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -925,8 +1114,10 @@ int main(void) {
         test_same_focus_authorized_paste_and_restore();
         test_paste_denied_and_focus_fallbacks();
         test_fn_fallback_and_explicit_request();
+        test_toggle_shortcut_registration_and_conflict();
+        test_escape_hotkey_registration_lifecycle();
         test_menu_prompts_version_and_diagnostics();
-        puts("Permissions readiness, same-focus paste dispatch, and Fn fallback tests passed.");
+        puts("Permissions readiness, same-focus paste dispatch, and configurable shortcut tests passed.");
     }
     return EXIT_SUCCESS;
 }

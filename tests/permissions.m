@@ -1,6 +1,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,12 @@ static BOOL gTestMicRequestGrant = NO;
 static NSUInteger gPromptAXCalls = 0;
 static NSUInteger gRequestFnCalls = 0;
 static NSUInteger gRequestMicCalls = 0;
+static BOOL gTestToggleRegisterSucceeds = YES;
+static BOOL gTestToggleRegistered = NO;
+static int32_t gTestLastToggleKeycode = -999;
+static uint32_t gTestLastToggleModifiers = 0;
+static NSUInteger gTestToggleRegisterCalls = 0;
+static NSString *gTestToggleError = nil;
 static NSUInteger gInputPrefsChangedCalls = 0;
 static NSUInteger gOpenedURLCount = 0;
 static NSString *gLastOpenedURL = nil;
@@ -195,6 +202,22 @@ void tf_request_dictation_toggle(void) {}
 void tf_request_fn_access(void) { gRequestFnCalls++; }
 BOOL tf_fn_access_ready(void) { return gTestFnReady; }
 BOOL tf_fn_listen_access_granted(void) { return gTestFnListenGranted; }
+BOOL tf_toggle_shortcut_try_register(int32_t keycode, uint32_t modifiers, NSString * _Nullable * _Nullable errorMessage) {
+    gTestToggleRegisterCalls++;
+    gTestLastToggleKeycode = keycode;
+    gTestLastToggleModifiers = modifiers;
+    if (!gTestToggleRegisterSucceeds) {
+        if (errorMessage != NULL) {
+            *errorMessage = gTestToggleError.length > 0 ? gTestToggleError : @"Shortcut unavailable or already in use.";
+        }
+        return NO;
+    }
+    gTestToggleRegistered = (keycode >= 0);
+    gTestToggleError = nil;
+    return YES;
+}
+BOOL tf_toggle_shortcut_registered(void) { return gTestToggleRegistered; }
+NSString * _Nullable tf_toggle_shortcut_error_message(void) { return gTestToggleError; }
 BOOL tf_auto_paste_access_ready(void) { return gTestAXReady; }
 BOOL tf_auto_paste_ax_trusted(void) { return gTestAXTrusted; }
 void tf_prompt_accessibility(void) { gPromptAXCalls++; }
@@ -244,6 +267,12 @@ static void reset_env(void) {
     gPromptAXCalls = 0;
     gRequestFnCalls = 0;
     gRequestMicCalls = 0;
+    gTestToggleRegisterSucceeds = YES;
+    gTestToggleRegistered = NO;
+    gTestLastToggleKeycode = -999;
+    gTestLastToggleModifiers = 0;
+    gTestToggleRegisterCalls = 0;
+    gTestToggleError = nil;
     gInputPrefsChangedCalls = 0;
     gOpenedURLCount = 0;
     gLastOpenedURL = nil;
@@ -273,14 +302,32 @@ static void reset_env(void) {
 
 static void test_defaults_independent_of_readiness(void) {
     reset_env();
-    check(tf_setting_fn_enabled() == YES, "Fn preference must default ON when unset and denied.");
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION,
+          "Dictation key must default to Right Option when unset.");
+    check(tf_setting_double_tap_enabled() == YES,
+          "Double-tap must default ON when unset.");
+    check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()),
+          "Optional toggle shortcut must default to unset.");
     check(tf_setting_auto_paste() == YES, "Auto-paste preference must default ON when unset and denied.");
-    check(tf_fn_access_ready() == NO, "Fn readiness remains NO when denied.");
+    check(tf_fn_access_ready() == NO, "Modifier readiness remains NO when denied.");
     check(tf_auto_paste_access_ready() == NO, "Auto-paste readiness remains NO when denied.");
+
+    /* Legacy com.tinyflow.fnEnabled must be ignored for the new default. */
+    TestDefaults *d = [TestDefaults standardUserDefaults];
+    [d setBool:NO forKey:@"com.tinyflow.fnEnabled"];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION,
+          "Legacy fnEnabled=NO must not change the Right Option default.");
+    [d setBool:YES forKey:@"com.tinyflow.fnEnabled"];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION,
+          "Legacy fnEnabled=YES must not change the Right Option default.");
+    [d removeObjectForKey:@"com.tinyflow.fnEnabled"];
 
     gTestAXReady = YES;
     gTestFnReady = YES;
-    check(tf_setting_fn_enabled() == YES, "Fn preference stays ON when unset and granted.");
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION,
+          "Dictation key stays Right Option when unset and granted.");
+    check(tf_setting_double_tap_enabled() == YES,
+          "Double-tap stays ON when unset and granted.");
     check(tf_setting_auto_paste() == YES, "Auto-paste preference stays ON when unset and granted.");
 }
 
@@ -288,29 +335,65 @@ static void test_explicit_saved_off_preserved(void) {
     reset_env();
     TestDefaults *d = [TestDefaults standardUserDefaults];
 
+    [d setObject:@"off" forKey:kTFPrefDictationKey];
+    [d setBool:NO forKey:kTFPrefDoubleTapEnabled];
+    [d setObject:@"49:4608" forKey:kTFPrefToggleShortcut];
     [d setBool:NO forKey:kTFPrefAutoPaste];
-    [d setBool:NO forKey:kTFPrefFnEnabled];
     gTestAXReady = YES;
     gTestFnReady = YES;
 
     check(tf_setting_auto_paste() == NO, "Saved autoPaste=NO must stay OFF even when ready.");
-    check(tf_setting_fn_enabled() == NO, "Saved fnEnabled=NO must stay OFF even when ready.");
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_OFF,
+          "Saved dictationKey=off must stay OFF even when ready.");
+    check(tf_setting_double_tap_enabled() == NO,
+          "Saved doubleTap=NO must stay OFF even when ready.");
+    TinyFlowToggleShortcut saved = tf_setting_toggle_shortcut();
+    check(!tf_toggle_shortcut_is_none(saved) && saved.keycode == kVK_Space &&
+          saved.modifiers == (uint32_t)(controlKey | shiftKey),
+          "Saved toggle shortcut must decode from com.tinyflow.toggleShortcut.");
 
     [d setBool:YES forKey:kTFPrefAutoPaste];
-    [d setBool:YES forKey:kTFPrefFnEnabled];
+    [d setObject:@"rightOption" forKey:kTFPrefDictationKey];
+    [d setBool:YES forKey:kTFPrefDoubleTapEnabled];
+    [d removeObjectForKey:kTFPrefToggleShortcut];
     gTestAXReady = NO;
     gTestFnReady = NO;
 
     check(tf_setting_auto_paste() == YES, "Saved autoPaste=YES must stay ON even when denied.");
-    check(tf_setting_fn_enabled() == YES, "Saved fnEnabled=YES must stay ON even when denied.");
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION,
+          "Saved Right Option must stay ON even when denied.");
+    check(tf_setting_double_tap_enabled() == YES,
+          "Saved doubleTap=YES must stay ON even when denied.");
+    check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()),
+          "Cleared toggle shortcut stays unset.");
 
     tf_set_pref_auto_paste(NO);
     check(tf_setting_auto_paste() == NO, "tf_set_pref_auto_paste(NO) must persist OFF.");
     check(gInputPrefsChangedCalls == 1, "tf_set_pref_auto_paste must notify tf_input_preferences_changed.");
 
-    tf_set_pref_fn(NO);
-    check(tf_setting_fn_enabled() == NO, "tf_set_pref_fn(NO) must persist OFF.");
-    check(gInputPrefsChangedCalls == 2, "tf_set_pref_fn must notify tf_input_preferences_changed.");
+    tf_set_pref_dictation_key(TF_DICTATION_KEY_OFF);
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_OFF,
+          "tf_set_pref_dictation_key(Off) must persist OFF.");
+    check(gInputPrefsChangedCalls == 2,
+          "tf_set_pref_dictation_key must notify tf_input_preferences_changed.");
+
+    tf_set_pref_double_tap(NO);
+    check(tf_setting_double_tap_enabled() == NO,
+          "tf_set_pref_double_tap(NO) must persist OFF.");
+    check(gInputPrefsChangedCalls == 3,
+          "tf_set_pref_double_tap must notify tf_input_preferences_changed.");
+
+    TinyFlowToggleShortcut combo = { kVK_F5, 0 };
+    tf_set_pref_toggle_shortcut(combo);
+    check(tf_toggle_shortcut_equal(tf_setting_toggle_shortcut(), combo),
+          "tf_set_pref_toggle_shortcut must persist combo.");
+    check(gInputPrefsChangedCalls == 4,
+          "tf_set_pref_toggle_shortcut must notify tf_input_preferences_changed.");
+    tf_set_pref_toggle_shortcut(tf_toggle_shortcut_none());
+    check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()),
+          "tf_set_pref_toggle_shortcut(none) must clear persisted combo.");
+    check([d objectForKey:kTFPrefToggleShortcut] == nil,
+          "Clearing toggle shortcut must remove the defaults key.");
 }
 
 static void test_guided_setup_and_reentry(void) {
@@ -334,8 +417,11 @@ static void test_guided_setup_and_reentry(void) {
 
     [gSetup nextStep:nil];
     check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 3.0 &&
-          gSetup.backButton.enabled && [gSetup.fnStatus.stringValue containsString:@"required"],
-          "Continue advances progress, enables Back, and shows missing Fn permission.");
+          gSetup.backButton.enabled && [gSetup.fnStatus.stringValue containsString:@"required"] &&
+          [gSetup.fnStatus.stringValue containsString:@"Right Option"] &&
+          [gSetup.fnInstructions.stringValue containsString:@"Hold Right Option"] &&
+          [gSetup.fnInstructions.stringValue containsString:@"Double-tap Right Option"],
+          "Continue advances progress, enables Back, and shows missing Right Option Input Monitoring permission.");
     [gSetup previousStep:nil];
     check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 2.0,
           "Back returns to the prior setup step and progress.");
@@ -346,13 +432,14 @@ static void test_guided_setup_and_reentry(void) {
     tf_show_setup_if_needed();
     check(gSetup == nil && gWindowShowCalls == 0, "Dismissed setup must not reopen on launch.");
 
-    [defaults setBool:NO forKey:kTFPrefFnEnabled];
+    [defaults setObject:@"off" forKey:kTFPrefDictationKey];
     [defaults setBool:NO forKey:kTFPrefAutoPaste];
     tf_show_setup();
     check(gSetup != nil && gSetup.step == TFSetupMicrophone,
           "Existing users can reopen setup explicitly.");
     [gSetup nextStep:nil];
-    check(gSetup.fnButton.hidden, "Saved Fn Off must hide the permission prompt.");
+    check(gSetup.fnButton.hidden && [gSetup.fnStatus.stringValue containsString:@"off"],
+          "Saved dictation key Off must hide the permission prompt and show off.");
     [gSetup nextStep:nil];
     check(gSetup.pasteButton.hidden, "Saved Auto-Paste Off must hide the permission prompt.");
     [gSetup nextStep:nil];
@@ -365,7 +452,7 @@ static void test_guided_setup_and_reentry(void) {
           [gSetup.finishStatus.stringValue containsString:@"needs microphone access"],
           "Final step completes progress and does not suggest shortcuts when the microphone is blocked.");
     check(gPromptAXCalls == 0 && gRequestFnCalls == 0 && gRequestMicCalls == 0 &&
-          !tf_setting_fn_enabled() && !tf_setting_auto_paste(),
+          tf_setting_dictation_key() == TF_DICTATION_KEY_OFF && !tf_setting_auto_paste(),
           "Navigation preserves saved choices and never requests permission.");
 
     reset_env();
@@ -400,16 +487,28 @@ static void test_isolated_practice_and_finish(void) {
     check([gSetup.practiceView.string isEqualToString:@"A successful practice"] && gSetup.practiceSucceeded,
           "Successful isolated transcript completes practice.");
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFinish && [gSetup.finishShortcut.stringValue containsString:@"⌃⇧Space"] &&
+    check(gSetup.step == TFSetupFinish &&
+          ![gSetup.finishShortcut.stringValue containsString:@"⌃⇧Space"] &&
           ![gSetup.finishShortcut.stringValue containsString:@"Fn"] &&
+          [gSetup.finishShortcut.stringValue containsString:@"Right Option"] &&
+          [gSetup.finishShortcut.stringValue containsString:@"Settings"] &&
           [gSetup.finishOutput.stringValue containsString:@"Copy Last Transcript"],
-          "Final instructions offer shortcuts and manual paste when Fn and Auto-Paste are blocked.");
+          "Final instructions describe Right Option, no hard-coded Ctrl+Shift+Space, and manual paste when blocked.");
+    [[TestDefaults standardUserDefaults] setObject:@"49:4608" forKey:kTFPrefToggleShortcut];
+    gTestToggleRegistered = YES;
+    [gSetup refreshPermissions];
+    check([gSetup.finishShortcut.stringValue containsString:@"⌃⇧Space"] &&
+          ![gSetup.finishShortcut.stringValue containsString:@"Fn"],
+          "Final instructions describe the configured toggle combo when the modifier shortcut is blocked.");
+    [[TestDefaults standardUserDefaults] removeObjectForKey:kTFPrefToggleShortcut];
+    gTestToggleRegistered = NO;
     gTestFnReady = YES;
     gTestAXReady = YES;
     [gSetup refreshPermissions];
-    check([gSetup.finishShortcut.stringValue containsString:@"hold Fn"] &&
+    check([gSetup.finishShortcut.stringValue containsString:@"hold Right Option"] &&
+          [gSetup.finishShortcut.stringValue containsString:@"double-tap Right Option"] &&
           [gSetup.finishOutput.stringValue containsString:@"appears at the cursor"],
-          "Final instructions describe Hold Fn and Auto-Paste when both are ready.");
+          "Final instructions describe Right Option hold/double-tap and Auto-Paste when both are ready.");
     [gSetup finishSetup:nil];
     receiver(@"Too late");
     check(tf_capture_practice_receiver() == nil && [gSetup.practiceView.string isEqualToString:@"A successful practice"],
@@ -560,15 +659,26 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXReady = NO;
     gTestFnReady = NO;
 
-    /* Settings shows default-ON NSSwitch controls, collapsed disclosure summary, missing buttons, and Finder helper view. */
+    /* Settings shows default Right Option + double-tap controls, collapsed disclosure, missing buttons, and Finder helper. */
     tf_show_settings();
     check(gSettings != nil, "Settings controller should initialize.");
-    check([gSettings.fnSwitch isKindOfClass:[NSSwitch class]] &&
-          gSettings.fnSwitch.state == NSControlStateValueOn,
-          "Settings Fn NSSwitch must default ON even when denied.");
+    check([gSettings.dictationKeyPopup isKindOfClass:[NSPopUpButton class]] &&
+          [gSettings.dictationKeyPopup.titleOfSelectedItem containsString:@"Right Option"],
+          "Settings dictation key selector must default to Right Option even when denied.");
+    check([[gSettings.dictationKeyPopup accessibilityLabel] isEqualToString:@"Dictation key"],
+          "Dictation key selector must expose an accessibility label.");
+    check([gSettings.doubleTapSwitch isKindOfClass:[NSSwitch class]] &&
+          gSettings.doubleTapSwitch.state == NSControlStateValueOn,
+          "Settings double-tap NSSwitch must default ON even when denied.");
+    check([[gSettings.doubleTapSwitch accessibilityLabel] isEqualToString:@"Double-tap to toggle dictation"],
+          "Double-tap switch must expose an accessibility label.");
     check([gSettings.autoPasteSwitch isKindOfClass:[NSSwitch class]] &&
           gSettings.autoPasteSwitch.state == NSControlStateValueOn,
           "Settings Auto-Paste NSSwitch must default ON even when denied.");
+    check([[gSettings.shortcutKeycaps accessibilityLabel] isEqualToString:@"No toggle shortcut set"],
+          "Optional toggle shortcut must start unset.");
+    check(gSettings.toggleShortcutClearButton.hidden,
+          "Clear button must be hidden when no toggle shortcut is set.");
     check(!gSettings.permissionsExpanded && gSettings.permissionsDetailView.hidden,
           "Permission details start collapsed.");
     check([gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"3 permissions required"],
@@ -593,7 +703,7 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
           "Mic Allow must only request Microphone access.");
     [gSettings requestFnAccess:dummySender];
     check(gRequestFnCalls == 1 && gPromptAXCalls == 0,
-          "Fn Allow must only request Input Monitoring access.");
+          "Input Monitoring Allow must only request Input Monitoring access.");
     [gSettings requestAccessibility:dummySender];
     check(gPromptAXCalls == 1,
           "Accessibility Allow must only prompt Accessibility.");
@@ -611,22 +721,102 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     check(tf_setting_auto_paste() == NO && gPromptAXCalls == 0,
           "Turning Auto-Paste OFF must save NO without prompting.");
 
-    gSettings.fnSwitch.state = NSControlStateValueOff;
-    [gSettings fnToggled:gSettings.fnSwitch];
-    check(tf_setting_fn_enabled() == NO && gRequestFnCalls == 0,
-          "Turning Fn OFF must save NO without prompting.");
+    [gSettings.dictationKeyPopup selectItemWithTitle:@"Off"];
+    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_OFF && gRequestFnCalls == 0,
+          "Selecting Off must save OFF without prompting.");
     check(gSettings.appHelperView.hidden == YES,
-          "App helper view should hide when both Fn and Auto-Paste are off.");
+          "App helper view should hide when dictation key and Auto-Paste are off.");
+
+    gSettings.doubleTapSwitch.state = NSControlStateValueOff;
+    [gSettings doubleTapToggled:gSettings.doubleTapSwitch];
+    check(tf_setting_double_tap_enabled() == NO && gRequestFnCalls == 0,
+          "Turning double-tap OFF must save NO without prompting.");
+    gSettings.doubleTapSwitch.state = NSControlStateValueOn;
+    [gSettings doubleTapToggled:gSettings.doubleTapSwitch];
+    check(tf_setting_double_tap_enabled() == YES,
+          "Turning double-tap ON must persist YES.");
+
+    [gSettings.dictationKeyPopup selectItemWithTitle:@"Left Option (⌥)"];
+    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_LEFT_OPTION && gRequestFnCalls == 1,
+          "Selecting Left Option must save it and request Input Monitoring when missing.");
 
     gSettings.autoPasteSwitch.state = NSControlStateValueOn;
     [gSettings autoPasteToggled:gSettings.autoPasteSwitch];
     check(tf_setting_auto_paste() == YES && gPromptAXCalls == 1,
           "Turning Auto-Paste ON while missing must save YES and prompt Accessibility.");
 
-    gSettings.fnSwitch.state = NSControlStateValueOn;
-    [gSettings fnToggled:gSettings.fnSwitch];
-    check(tf_setting_fn_enabled() == YES && gRequestFnCalls == 1,
-          "Turning Fn ON while missing must save YES and request Fn access.");
+    [gSettings.dictationKeyPopup selectItemWithTitle:@"Right Option (⌥)"];
+    [gSettings dictationKeyChanged:gSettings.dictationKeyPopup];
+    check(tf_setting_dictation_key() == TF_DICTATION_KEY_RIGHT_OPTION && gRequestFnCalls == 2,
+          "Selecting Right Option while missing must save it and request Input Monitoring.");
+
+    /* Optional toggle shortcut recording: Esc cancel, validation, save/display/clear, conflict revert. */
+    gTestToggleRegisterCalls = 0;
+    [gSettings toggleShortcutRecordClicked:nil];
+    check(gSettings.recordingToggleShortcut &&
+          [gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Recording"],
+          "Record must enter recording mode.");
+    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+    check(!gSettings.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"cancelled"],
+          "Esc while recording cancels without setting a combo.");
+
+    [gSettings toggleShortcutRecordClicked:nil];
+    [gSettings handleToggleShortcutKeyCode:kVK_ANSI_A carbonModifiers:0];
+    check(gSettings.recordingToggleShortcut && tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⌥⇧⌘"],
+          "Bare letter must be rejected with clear inline feedback.");
+    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+
+    [gSettings toggleShortcutRecordClicked:nil];
+    [gSettings handleToggleShortcutKeyCode:kVK_Space carbonModifiers:(uint32_t)(controlKey | shiftKey)];
+    check(!gSettings.recordingToggleShortcut && gTestToggleRegisterCalls == 1 &&
+          gTestLastToggleKeycode == kVK_Space &&
+          gTestLastToggleModifiers == (uint32_t)(controlKey | shiftKey),
+          "Recording Control+Shift+Space must register through the Carbon helper.");
+    TinyFlowToggleShortcut recorded = tf_setting_toggle_shortcut();
+    check(recorded.keycode == kVK_Space &&
+          recorded.modifiers == (uint32_t)(controlKey | shiftKey),
+          "Recorded toggle combo must persist in NSUserDefaults.");
+    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
+          !gSettings.toggleShortcutClearButton.hidden,
+          "Saved combo must show keycaps/accessibility and reveal Clear.");
+    check([gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"⌃⇧Space"],
+          "Saving combo must show inline feedback.");
+    [gSettings refreshAll];
+    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"],
+          "Refresh must preserve recorded combo display.");
+
+    [gSettings toggleShortcutRecordClicked:nil];
+    [gSettings handleToggleShortcutKeyCode:kVK_Escape carbonModifiers:0];
+    check(tf_toggle_shortcut_equal(tf_setting_toggle_shortcut(), recorded),
+          "Esc while recording must preserve an existing combo.");
+
+    gTestToggleRegisterSucceeds = NO;
+    gTestToggleError = @"Shortcut ⌘K unavailable or already in use (OSStatus -9878).";
+    [gSettings toggleShortcutRecordClicked:nil];
+    [gSettings handleToggleShortcutKeyCode:kVK_ANSI_K carbonModifiers:cmdKey];
+    check(!gSettings.recordingToggleShortcut,
+          "Conflict ends recording mode.");
+    check(tf_toggle_shortcut_equal(tf_setting_toggle_shortcut(), recorded),
+          "Conflict must revert preference to the previous combo.");
+    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"] &&
+          [gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"unavailable"],
+          "Conflict must revert display and show clear inline feedback.");
+    gTestToggleRegisterSucceeds = YES;
+    gTestToggleError = nil;
+
+    [gSettings toggleShortcutClearClicked:nil];
+    check(tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut()) &&
+          gTestLastToggleKeycode == -1 && gTestLastToggleModifiers == 0,
+          "Clear must unregister and clear the preference.");
+    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"No toggle shortcut set"] &&
+          gSettings.toggleShortcutClearButton.hidden,
+          "Clear must update keycaps and hide Clear.");
+    check([gSettings.toggleShortcutFeedbackLabel.stringValue containsString:@"cleared"],
+          "Clear must show inline feedback.");
 
     /* When ready and saved OFF, switches remain OFF and buttons/helper hide. */
     gTestAXReady = YES;
@@ -635,16 +825,17 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestFnListenGranted = YES;
     gTestMicStatus = AVAuthorizationStatusAuthorized;
     tf_set_pref_auto_paste(NO);
-    tf_set_pref_fn(NO);
+    tf_set_pref_dictation_key(TF_DICTATION_KEY_OFF);
     [gSettings refreshAll];
     check(gSettings.autoPasteSwitch.state == NSControlStateValueOff && gSettings.axBtn.hidden == YES,
           "Ready AX with saved NO keeps switch OFF and hides Allow button.");
-    check(gSettings.fnSwitch.state == NSControlStateValueOff && gSettings.fnBtn.hidden == YES,
-          "Ready Fn with saved NO keeps switch OFF and hides Allow button.");
+    check([gSettings.dictationKeyPopup.titleOfSelectedItem isEqualToString:@"Off"] &&
+          gSettings.fnBtn.hidden == YES,
+          "Ready modifier key Off keeps selector Off and hides Allow button.");
     check(gSettings.micBtn.hidden == YES && gSettings.appHelperView.hidden == YES &&
           gSettings.permissionsFixButton.hidden == YES &&
           [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
-          "When all three permissions are genuinely granted (even with toggles OFF), summary says All permissions granted.");
+          "When all three permissions are genuinely granted (even with shortcuts OFF), summary says All permissions granted.");
 
     gTestFnReady = NO;
     gTestFnListenGranted = NO;
@@ -656,8 +847,8 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
           [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"Ready"],
           "Authorized mic with optional services off and ungranted must not say All permissions granted.");
 
-    /* Granular state distinctions: Fn listener inactive vs blocked; post-only vs mismatch vs full ready. */
-    tf_set_pref_fn(YES);
+    /* Granular state distinctions: Input Monitoring listener inactive vs blocked; post-only vs mismatch vs full ready. */
+    tf_set_pref_dictation_key(TF_DICTATION_KEY_RIGHT_OPTION);
     tf_set_pref_auto_paste(YES);
     gTestFnListenGranted = YES;
     gTestFnReady = NO;
@@ -665,8 +856,9 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXTrusted = YES;
     [gSettings refreshPermissions];
     check([gSettings.fnStatus.stringValue isEqualToString:@"Listener inactive"] &&
-          [gSettings.fnBtn.title isEqualToString:@"Retry"] && !gSettings.fnBtn.hidden,
-          "Fn preflight allowed with inactive tap must show Listener inactive and Retry.");
+          [gSettings.fnBtn.title isEqualToString:@"Retry"] && !gSettings.fnBtn.hidden &&
+          [gSettings.fnStatus.toolTip containsString:@"Right Option"],
+          "Input Monitoring preflight allowed with inactive tap must show Listener inactive, Retry, and configured key.");
     check([gSettings.axStatus.stringValue isEqualToString:@"Event post blocked"] &&
           [gSettings.axBtn.title isEqualToString:@"Repair…"] && !gSettings.axBtn.hidden,
           "AX trusted with post-event denied must show Event post blocked and Repair.");
@@ -679,7 +871,7 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     gTestAXTrusted = NO;
     [gSettings refreshPermissions];
     check(gSettings.fnBtn.hidden == YES && [gSettings.fnStatus.stringValue isEqualToString:@"Ready"],
-          "Active Fn listener must hide Fn repair button.");
+          "Active modifier listener must hide Input Monitoring repair button.");
     check([gSettings.axStatus.stringValue isEqualToString:@"Focus check off"] &&
           [gSettings.axBtn.title isEqualToString:@"Focus Check…"] && !gSettings.axBtn.hidden &&
           [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"Accessibility permission required"] &&
@@ -691,7 +883,7 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     check(gSettings.axBtn.hidden == YES && gSettings.appHelperView.hidden == YES &&
           gSettings.permissionsFixButton.hidden == YES &&
           [gSettings.permissionsSummaryLabel.stringValue isEqualToString:@"All permissions granted"],
-          "Fully granted Mic, Fn, and Auto-Paste must show All permissions granted and hide Fix.");
+          "Fully granted Mic, Input Monitoring, and Auto-Paste must show All permissions granted and hide Fix.");
 
     /* Explicit Relaunch action delegates to tf_relaunch_app(). */
     [gSettings relaunchApp:dummySender];
@@ -708,7 +900,7 @@ static void test_actions_finder_reveal_and_explicit_toggles(void) {
     check(gOpenedURLCount == 1 && [gLastOpenedURL containsString:@"Privacy_Microphone"],
           "Denied mic action in Setup must open Privacy_Microphone URL.");
     [gSetup requestFnAccess:dummySender];
-    check(gRequestFnCalls == 1, "Setup Fn Allow must invoke tf_request_fn_access.");
+    check(gRequestFnCalls == 1, "Setup Input Monitoring Allow must invoke tf_request_fn_access.");
     [gSetup requestAccessibility:dummySender];
     check(gPromptAXCalls == 1, "Setup Accessibility Allow must invoke tf_prompt_accessibility.");
     [gSetup revealAppInFinder:dummySender];
@@ -736,8 +928,8 @@ static void test_settings_redesign_states_menu_and_polling(void) {
           "Toolbar tabs must be labelled Dictation, Vocabulary, Integrations.");
 
     // Keycaps accessibility and keyboard navigation loop.
-    check([gSettings.shortcutKeycaps.accessibilityLabel containsString:@"Control Shift Space"],
-          "Shortcut keycaps must expose accessible label.");
+    check([gSettings.shortcutKeycaps.accessibilityLabel isEqualToString:@"No toggle shortcut set"],
+          "Unset toggle shortcut keycaps must expose accessible label.");
     check(gSettings.window.initialFirstResponder == gSettings.languagePopup &&
           gSettings.languagePopup.nextKeyView != nil &&
           gSettings.moreButton.nextKeyView == gSettings.languagePopup,
@@ -851,58 +1043,62 @@ static void test_setup_fn_and_paste_cleanup(void) {
 
     tf_show_setup();
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFn, "Should navigate to Fn setup page.");
+    check(gSetup.step == TFSetupFn, "Should navigate to dictation-key setup page.");
+    check([gSetup.stepHeading.stringValue isEqualToString:@"Set up Right Option"],
+          "Setup heading must name the configured Right Option shortcut.");
 
-    /* Missing Fn: fallback prose and full path absent; repair hidden by default; primary + skip + continue visible. */
+    /* Missing Input Monitoring: fallback prose and full path absent; repair hidden by default; primary + skip + continue visible. */
     NSMutableArray<NSString *> *fnAllText = [NSMutableArray array];
     collect_text_values(gSetup.pages[TFSetupFn], fnAllText, YES);
     NSString *fnJoined = [fnAllText componentsJoinedByString:@"\n"];
     check(![fnJoined containsString:@"⌃⇧Space"] && ![fnJoined containsString:@"menu bar"],
-          "Fn page must not include fallback shortcut prose.");
+          "Dictation-key page must not include hard-coded fallback shortcut prose.");
+    check([fnJoined containsString:@"Right Option"] && [fnJoined containsString:@"Double-tap"],
+          "Dictation-key page must describe Right Option hold and double-tap.");
     check(appPath.length == 0 || ![fnJoined containsString:appPath],
-          "Fn page must not expose full running app path.");
-    check(!gSetup.fnButton.hidden && [gSetup.fnButton.title isEqualToString:@"Allow Fn Shortcut…"],
-          "Missing Fn must keep primary Allow Fn Shortcut action visible.");
+          "Dictation-key page must not expose full running app path.");
+    check(!gSetup.fnButton.hidden && [gSetup.fnButton.title isEqualToString:@"Allow Right Option Shortcut…"],
+          "Missing Input Monitoring must keep primary Allow Right Option Shortcut action visible.");
     check(!gSetup.fnRepairToggle.hidden && gSetup.fnRepairToggle.state == NSControlStateValueOff &&
           [gSetup.fnRepairToggle.accessibilityValue isEqualToString:@"Collapsed"] &&
           gSetup.fnRepair.hidden,
-          "Missing Fn must collapse troubleshooting disclosure and hide repair block by default.");
+          "Missing Input Monitoring must collapse troubleshooting disclosure and hide repair block by default.");
     check(!gSetup.skipButton.hidden && gSetup.nextButton.enabled &&
-          [gSetup.nextButton.title isEqualToString:@"Continue without Fn"],
-          "Missing Fn must keep skip and Continue without Fn working.");
+          [gSetup.nextButton.title isEqualToString:@"Continue without Right Option"],
+          "Missing Input Monitoring must keep skip and Continue without Right Option working.");
 
-    /* Primary action and disclosure recovery on Fn page. */
+    /* Primary action and disclosure recovery on dictation-key page. */
     [gSetup.fnButton performClick:nil];
-    check(gRequestFnCalls == 1, "Primary Allow Fn Shortcut button must invoke tf_request_fn_access.");
+    check(gRequestFnCalls == 1, "Primary Allow Right Option Shortcut button must invoke tf_request_fn_access.");
     [gSetup toggleFnRepair:gSetup.fnRepairToggle];
     check(gSetup.fnRepairExpanded && !gSetup.fnRepair.hidden &&
           gSetup.fnRepairToggle.state == NSControlStateValueOn &&
           [gSetup.fnRepairToggle.accessibilityValue isEqualToString:@"Expanded"],
-          "Expanding Fn troubleshooting disclosure must reveal repair controls.");
+          "Expanding Input Monitoring troubleshooting disclosure must reveal repair controls.");
     id dummySender = [NSObject new];
     [gSetup openInputMonitoring:dummySender];
     check(gOpenedURLCount == 1 && [gLastOpenedURL containsString:@"Privacy_ListenEvent"],
-          "Fn recovery Open System Settings must open Input Monitoring pane.");
+          "Input Monitoring recovery Open System Settings must open Input Monitoring pane.");
     [gSetup revealAppInFinder:dummySender];
     check(gRevealCalls == 1 && gLastRevealedURLs.count == 1,
-          "Fn recovery Reveal in Finder must select running app.");
+          "Input Monitoring recovery Reveal in Finder must select running app.");
 
     /* Preflight allowed but listener inactive: Retry button and collapsed disclosure remain available. */
     gTestFnListenGranted = YES;
     gTestFnReady = NO;
     [gSetup toggleFnRepair:gSetup.fnRepairToggle];
     [gSetup refreshPermissions];
-    check(!gSetup.fnButton.hidden && [gSetup.fnButton.title isEqualToString:@"Retry Fn Shortcut"] &&
+    check(!gSetup.fnButton.hidden && [gSetup.fnButton.title isEqualToString:@"Retry Right Option Shortcut"] &&
           !gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden,
-          "Inactive Fn listener must show Retry button and keep troubleshooting collapsed by default.");
+          "Inactive listener must show Retry button and keep troubleshooting collapsed by default.");
 
-    /* Granted Fn: collapses and hides primary button, toggle, and repair block. */
+    /* Granted Input Monitoring: collapses and hides primary button, toggle, and repair block. */
     [gSetup toggleFnRepair:gSetup.fnRepairToggle];
     gTestFnReady = YES;
     [gSetup refreshPermissions];
     check(gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
           !gSetup.fnRepairExpanded && [gSetup.nextButton.title isEqualToString:@"Continue"],
-          "Granted Fn must hide primary action and repair disclosure and reset expanded state.");
+          "Granted Input Monitoring must hide primary action and repair disclosure and reset expanded state.");
 
     /* Advance to Auto-Paste page (missing). */
     [gSetup nextStep:nil];
@@ -963,7 +1159,7 @@ static void test_setup_fn_and_paste_cleanup(void) {
     [gSetup toggleFnRepair:gSetup.fnRepairToggle];
     [gSetup.window.contentView layoutSubtreeIfNeeded];
     check([gSetup.pages[TFSetupFn] fittingSize].height <= 226.0,
-          "Expanded Fn page must fit comfortably inside setup window without clipping.");
+          "Expanded dictation-key page must fit comfortably inside setup window without clipping.");
     [gSetup showStep:TFSetupAutoPaste];
     [gSetup togglePasteRepair:gSetup.pasteRepairToggle];
     [gSetup.window.contentView layoutSubtreeIfNeeded];
@@ -972,14 +1168,16 @@ static void test_setup_fn_and_paste_cleanup(void) {
 
     /* Closing and reopening setup resets disclosures to collapsed; disabled toggles hide controls. */
     [gSetup finishSetup:nil];
-    tf_set_pref_fn(NO);
+    tf_set_pref_dictation_key(TF_DICTATION_KEY_OFF);
     tf_set_pref_auto_paste(NO);
     tf_show_setup();
     check(!gSetup.fnRepairExpanded && !gSetup.pasteRepairExpanded,
           "Reopening setup must reset repair disclosures to collapsed.");
     [gSetup nextStep:nil];
-    check(gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden,
-          "Disabled Fn hides primary button, toggle, and repair block.");
+    check(gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
+          [gSetup.fnStatus.stringValue containsString:@"off"] &&
+          [gSetup.stepHeading.stringValue isEqualToString:@"Set up dictation key"],
+          "Disabled dictation key hides primary button, toggle, and repair block and shows off.");
     [gSetup nextStep:nil];
     check(gSetup.pasteButton.hidden && gSetup.pasteRepairToggle.hidden && gSetup.pasteRepair.hidden,
           "Disabled Auto-Paste hides primary button, toggle, and repair block.");

@@ -36,6 +36,8 @@ enum TinyFlowFnAction {
     TF_FN_ACTION_HOLD_START = 1,
     TF_FN_ACTION_HOLD_END = 2,
     TF_FN_ACTION_CANCEL = 3,
+    TF_FN_ACTION_TOGGLE = 4,
+    TF_FN_ACTION_ESCAPE = 5,
 };
 
 enum TinyFlowFnEventKind {
@@ -52,11 +54,36 @@ enum TinyFlowFnTapStatus {
     TF_FN_TAP_UNAVAILABLE = 3,
 };
 
+enum TinyFlowDictationKey {
+    TF_DICTATION_KEY_OFF = 0,
+    TF_DICTATION_KEY_RIGHT_OPTION = 1,
+    TF_DICTATION_KEY_LEFT_OPTION = 2,
+    TF_DICTATION_KEY_FN = 3,
+    TF_DICTATION_KEY_RIGHT_COMMAND = 4,
+    TF_DICTATION_KEY_RIGHT_CONTROL = 5,
+    TF_DICTATION_KEY_RIGHT_SHIFT = 6,
+};
+
 typedef struct TinyFlowFnState {
-    uint8_t fn_down;
+    uint32_t trigger_key;
+    uint8_t double_tap_enabled;
+    uint8_t trigger_down;
     uint8_t hold_active;
     uint8_t combo_cancelled;
+    uint8_t last_tap_valid;
+    uint8_t tap_candidate;
+    int64_t press_ms;
+    int64_t last_tap_ms;
+    uint64_t modifiers_down;
 } TinyFlowFnState;
+
+#define TF_FN_HOLD_DELAY_MS 135
+#define TF_FN_DOUBLE_TAP_WINDOW_MS 350
+
+typedef struct TinyFlowToggleShortcut {
+    int32_t keycode;    /* -1 when unset */
+    uint32_t modifiers; /* Carbon modifier mask: cmdKey|shiftKey|optionKey|controlKey */
+} TinyFlowToggleShortcut;
 
 typedef void (*TFFnActionCallback)(uint32_t action);
 typedef void (*TFFnStatusCallback)(void);
@@ -70,16 +97,35 @@ void tf_deliver_transcript(void);
 void tf_show_status(uint32_t status);
 void tf_prompt_accessibility(void);
 
-/* Pure Fn/Globe hold-to-talk recognizer (safe to test without CGEventTap). */
+/* Modifier dictation-key mapping (implemented in native/shortcuts.m). */
+uint32_t tf_dictation_key_from_pref(const char *value);
+const char *tf_dictation_key_pref_value(uint32_t key);
+const char *tf_dictation_key_name(uint32_t key);
+int64_t tf_dictation_key_keycode(uint32_t key);
+uint64_t tf_dictation_key_flag_mask(uint32_t key);
+
+/* Optional Carbon toggle shortcut validation/encoding helpers. */
+TinyFlowToggleShortcut tf_toggle_shortcut_none(void);
+int tf_toggle_shortcut_is_none(TinyFlowToggleShortcut shortcut);
+int tf_toggle_shortcut_is_valid(TinyFlowToggleShortcut shortcut);
+int tf_toggle_shortcut_is_function_key(int32_t keycode);
+int tf_toggle_shortcut_equal(TinyFlowToggleShortcut a, TinyFlowToggleShortcut b);
+int tf_toggle_shortcut_encode(TinyFlowToggleShortcut shortcut, char *out, size_t capacity);
+int tf_toggle_shortcut_decode(const char *text, TinyFlowToggleShortcut *out);
+
+/* Pure modifier hold/double-tap gesture recognizer (safe to test without CGEventTap). */
 void tf_fn_state_reset(TinyFlowFnState *state);
+void tf_fn_state_configure(TinyFlowFnState *state, uint32_t trigger_key, int double_tap_enabled);
 uint32_t tf_fn_state_step(TinyFlowFnState *state,
                           uint32_t event_kind,
                           int64_t keycode,
-                          uint64_t flags);
+                          uint64_t flags,
+                          int64_t now_ms);
 
 /* Listen-only CGEventTap controller (implemented in native/hotkey.m). */
 void tf_fn_tap_configure(TFFnActionCallback on_action,
                          TFFnStatusCallback on_status_changed);
+void tf_fn_tap_set_trigger(uint32_t trigger_key, int double_tap_enabled);
 int tf_fn_tap_is_active(void);
 uint32_t tf_fn_tap_status(void);
 int tf_fn_tap_access_granted(void);

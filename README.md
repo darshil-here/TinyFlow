@@ -2,7 +2,7 @@
 
 # TinyFlow
 
-A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). Hold **Fn (Globe)** or press **Control + Shift + Space (`⌃⇧Space`)** to dictate — speech is transcribed locally on your Mac with on-device speech models, and audio, transcripts, vocabulary, and optional app context never leave your device.
+A lightweight macOS menu-bar dictation app written in [Blood](https://blood-lang.org/) and powered by Telegram’s [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). **Hold Right Option (`⌥`)** to dictate, or **double-tap Right Option** to start and stop — speech is transcribed locally on your Mac with on-device speech models, and audio, transcripts, vocabulary, and optional app context never leave your device. Shortcuts are customizable in Settings.
 
 Maintained by [@darshil-here](https://github.com/darshil-here).
 
@@ -30,7 +30,7 @@ On first launch, **TinyFlow Setup** walks through six steps:
 
 1. **Download the speech model** (required before dictating; defaults to the `en-ru-uk` pack for English, Russian, and Ukrainian, ~31.9 MiB).
 2. **Connect your microphone** (required for dictation).
-3. **Set up Hold Fn** (optional Input Monitoring permission).
+3. **Set up Right Option** — hold to talk and double-tap to toggle (optional Input Monitoring permission).
 4. **Set up Auto-Paste** (optional Accessibility permission).
 5. **Try dictation** in an isolated local practice field.
 6. **Start using TinyFlow**.
@@ -39,8 +39,13 @@ The model step cannot be skipped or continued until the selected model is instal
 
 ## Use it
 
-- **Hold `Fn` (Globe) alone**, speak, and release to transcribe. Pressing another key or modifier while holding `Fn` cancels the capture and leaves `Fn` as a normal modifier.
-- **Fallback shortcut — `Control + Shift + Space` (`⌃⇧Space`)**: toggle start/stop from anywhere. Uses a Carbon global hotkey and does **not** require Input Monitoring.
+- **Hold Right Option (`⌥`) alone**, speak, and release to transcribe. Pressing another key or modifier while holding it cancels the capture without transcribing.
+- **Double-tap Right Option** to start dictation; double-tap again to stop and transcribe. A single accidental tap does nothing, and a second press held past the hold delay behaves as hold-to-talk.
+- **Press `Esc` while starting or recording** to cancel the capture and return to Ready without transcribing. `Esc` is only intercepted while TinyFlow is actively starting/recording; it works normally in other apps while idle.
+- **Customize shortcuts in Settings**:
+  - **Dictation key** — choose **Right Option** (default), **Left Option**, **Fn (Globe)**, **Right Command**, **Right Control**, **Right Shift**, or **Off**.
+  - **Double-tap to toggle** — default **on** for the configured dictation key. Turn it off to use hold-to-talk only.
+  - **Toggle shortcut** — optional global start/stop combo (for example `Control + Shift + Space`). It is **not set by default**. Recording a combo requires at least one of `⌃⌥⇧⌘` or a function key, so bare letters/space are never hijacked. Press `Esc` while recording to cancel. Uses a Carbon global hotkey and does **not** require Input Monitoring. If the combo is unavailable, TinyFlow reverts to the previous shortcut and shows inline feedback.
 - **Menu bar icon**: click to access **Start / Stop Dictation**, **Copy Last Transcript**, **Personal Vocabulary…**, **Settings…** (`⌘,`), and **Quit TinyFlow** (`⌘Q`).
 
 Recordings stop automatically after **2 minutes**.
@@ -52,10 +57,10 @@ TinyFlow keeps each permission separate so you only grant what you use:
 | Permission | Needed for | If not granted |
 | --- | --- | --- |
 | **Microphone** | Capturing your voice locally for transcription | Dictation cannot start |
-| **Input Monitoring** | Listening for standalone **Hold Fn** globally (listen-only event tap) | Use `⌃⇧Space` or the menu bar instead |
+| **Input Monitoring** | Detecting the configured dictation key (default **Right Option**) for hold-to-talk and double-tap (listen-only event tap) | Use the menu bar, an optional toggle shortcut, or set the dictation key to **Off** |
 | **Accessibility** | Auto-pasting via simulated `⌘V` and verifying the focused text field | Transcript stays on your clipboard for manual `⌘V` |
 
-Both **Hold Fn to dictate** and **Auto-paste** default to **on** in Settings independently of macOS grant state. Turning either switch **off** is saved and respected even when the permission is granted.
+New and existing installs default to **Right Option** as the dictation key with **double-tap on**, and **Auto-paste** on, independently of macOS grant state. Choosing **Off** for the dictation key disables the modifier tap and its Input Monitoring requirement. The optional toggle shortcut is unset by default and never requires Input Monitoring.
 
 ## Languages & local models
 
@@ -119,14 +124,14 @@ Source catalog: [`resources/TinyASR-languages.json`](resources/TinyASR-languages
 
 ## Troubleshooting
 
-- **`Fn` opens Emoji, switches input source, or starts Apple Dictation**: open **System Settings → Keyboard** and set **Press Fn/Globe key to** to **Do Nothing**.
-- **Hold Fn still does not trigger after granting Input Monitoring**: quit and reopen TinyFlow once so macOS applies the grant.
-- **Permission toggles appear ON after an update or rebuild, but Fn or Auto-Paste stays blocked**: ad-hoc signed builds (`codesign --sign -`) use a `cdhash`-only designated requirement. Each rebuild changes that hash, so older System Settings entries can stay **ON** while failing code-requirement validation (`errSecCSReqFailed`, `-67050` — see Apple’s [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)).
+- **Right Option does not trigger**: allow **Input Monitoring** for this exact TinyFlow app, or choose a different dictation key in **Settings**. After granting Input Monitoring, quit and reopen TinyFlow once so macOS applies the grant.
+- **`Fn` opens Emoji, switches input source, or starts Apple Dictation** *(only if you configured `Fn (Globe)` as the dictation key)*: open **System Settings → Keyboard** and set **Press Fn/Globe key to** to **Do Nothing**.
+- **Permission toggles appear ON after an update or rebuild, but Input Monitoring or Auto-Paste stays blocked**: ad-hoc signed builds (`codesign --sign -`) use a `cdhash`-only designated requirement. Each rebuild changes that hash, so older System Settings entries can stay **ON** while failing code-requirement validation (`errSecCSReqFailed`, `-67050` — see Apple’s [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)).
   1. Open **System Settings → Privacy & Security → Input Monitoring** and/or **Accessibility**.
   2. Remove the stale **TinyFlow** entry (leave **Microphone** alone if it already works).
   3. Click **+**, add the exact running `TinyFlow.app` (use **Reveal TinyFlow in Finder** in Settings/Setup, or `⌘⇧G` in the picker), and turn the toggle **on**.
   4. Quit and reopen TinyFlow.
-- **`⌃⇧Space` unavailable**: another app may already have registered that shortcut. Use **Hold Fn** or the menu bar.
+- **Configured toggle shortcut unavailable**: another app may already have registered that combo. Record a different combo in **Settings**, use the configured dictation key, or use the menu bar.
 - **No speech or microphone error**: confirm Microphone access is allowed and check the selected input device in **Settings**.
 - **Uninstall**: quit TinyFlow from its menu, drag **TinyFlow.app** from Applications to the Trash, and optionally remove downloaded packs in `~/Library/Application Support/TinyFlow/Models/` and its entries in **System Settings → Privacy & Security**.
 
@@ -185,12 +190,12 @@ dist/TinyFlow.app/Contents/MacOS/TinyFlow --transcribe path/to/16khz-mono-pcm16.
 
 `--transcribe` uses the installed model for English in `~/Library/Application Support/TinyFlow/Models/` by default, or an explicit `--model <path>` file (for example the cached `.build/tinyasr/en.bin` test fixture). The app bundle includes `silero_vad.onnx` but no `en.bin`.
 
-`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 9 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, and `models.m`). Physical `Fn` holds and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
+`./scripts/smoke.sh` runs permission-free checks against the built bundle: `Info.plist` / `CFBundleIdentifier` / `--version` consistency, `arm64` architecture, strict signature check, app and menu-bar icon validation, bundled VAD/catalog/license notices, a regression guard that `en.bin` is not bundled, checksums (when present), CLI speech/silence/error checks using the cached test model, and 10 native unit/regression tests (`auto-paste.c`, `fn-gesture.c`, `shortcuts.m`, `fn-tap.m`, `audio-route.m`, `permissions.m`, `permissions-paste.m`, `fn-bubble-ui.m`, `fn-bubble-lifecycle.m`, and `models.m`). Physical modifier holds, live Carbon shortcut conflicts, and live synthetic `⌘V` pasting into external apps are not automated by `smoke.sh`.
 
 ## Architecture
 
 - **Blood** ([`tinyflow.blood`](tinyflow.blood)): deterministic dictation state machine and FFI action ordering.
-- **Native C / Objective-C** ([`native/main.c`](native/main.c), `native/*.m`): macOS AppKit UI, audio capture, listen-only `Fn` tap, Carbon hotkey, Accessibility/pasteboard delivery, model downloads, vocabulary, and TinyASR bridge.
+- **Native C / Objective-C** ([`native/main.c`](native/main.c), `native/*.m`): macOS AppKit UI, audio capture, configurable listen-only modifier tap with hold/double-tap, optional Carbon toggle hotkey, temporary `Esc` cancel hotkey, Accessibility/pasteboard delivery, model downloads, vocabulary, and TinyASR bridge.
 
 ## Credits & license
 
