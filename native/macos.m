@@ -504,8 +504,30 @@ static NSString *tf_paste_state_summary(TFAutoPasteMenuMode mode) {
     return @"Unknown";
 }
 
+static TFShortcutSide tf_effective_shortcut_side(TFShortcutKeyFamily family, TFShortcutSide side) {
+    if (family == TFShortcutKeyFamilyFn || family == TFShortcutKeyFamilyOff) {
+        return TFShortcutSideEither;
+    }
+    return side;
+}
+
 static NSString *tf_dictation_key_label(void) {
-    return [NSString stringWithUTF8String:tf_dictation_key_name(tf_setting_dictation_key())] ?: @"Off";
+    return tf_shortcut_key_display_name(tf_setting_shortcut_key_family(),
+                                        tf_effective_shortcut_side(tf_setting_shortcut_key_family(),
+                                                                   tf_setting_shortcut_side()));
+}
+
+static NSString *tf_modifier_ready_detail(void) {
+    NSString *keyName = tf_dictation_key_label();
+    switch (tf_setting_shortcut_mode()) {
+        case TFShortcutModeHold:
+            return [NSString stringWithFormat:@"%@ hold-to-talk is ready.", keyName];
+        case TFShortcutModeDoubleTap:
+            return [NSString stringWithFormat:@"%@ double-tap is ready.", keyName];
+        case TFShortcutModeHoldOrDoubleTap:
+            return [NSString stringWithFormat:@"%@ hold and double-tap are ready.", keyName];
+    }
+    return [NSString stringWithFormat:@"%@ hold and double-tap are ready.", keyName];
 }
 
 static NSInteger tf_count_other_instances(NSArray<NSRunningApplication *> *apps,
@@ -536,8 +558,9 @@ static NSString *tf_format_diagnostics(NSString *versionLabel,
                                        NSString *appPath,
                                        pid_t pid,
                                        AVAuthorizationStatus micStatus,
-                                       uint32_t dictationKey,
-                                       BOOL doubleTapEnabled,
+                                       TFShortcutKeyFamily keyFamily,
+                                       TFShortcutSide keySide,
+                                       TFShortcutMode keyMode,
                                        BOOL fnListenGranted,
                                        BOOL fnTapActive,
                                        BOOL autoPastePrefEnabled,
@@ -546,18 +569,23 @@ static NSString *tf_format_diagnostics(NSString *versionLabel,
                                        TinyFlowToggleShortcut toggleShortcut,
                                        BOOL hotKeyRegistered,
                                        NSInteger duplicateInstances) {
-    BOOL keyEnabled = (dictationKey != TF_DICTATION_KEY_OFF);
+    BOOL keyEnabled = (keyFamily != TFShortcutKeyFamilyOff);
     TFAutoPasteMenuMode pasteMode = tf_auto_paste_menu_mode(autoPastePrefEnabled ? 1 : 0,
                                                             postEventAccess ? 1 : 0,
                                                             axTrusted ? 1 : 0);
-    NSString *keyName = [NSString stringWithUTF8String:tf_dictation_key_name(dictationKey)] ?: @"Off";
+    TFShortcutSide effectiveSide = tf_effective_shortcut_side(keyFamily, keySide);
+    NSString *phrase = tf_shortcut_mode_phrase(keyFamily, effectiveSide, keyMode);
+    NSString *keyName = tf_shortcut_key_display_name(keyFamily, effectiveSide);
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"TinyFlow %@ (PID %d)\n", versionLabel ?: @"dev", (int)pid];
     [s appendFormat:@"App: %@\n", appPath ?: @"TinyFlow.app"];
     [s appendFormat:@"Microphone: %@\n", tf_mic_status_label(micStatus)];
-    [s appendFormat:@"Dictation Key: %@ | Double-tap: %@ | Pref: %@ | Listen preflight: %@ | Event tap: %@\n",
+    [s appendFormat:@"Dictation Shortcut: %@ | Key: %@ | Family: %@ | Side: %@ | Mode: %@ | Pref: %@ | Listen preflight: %@ | Event tap: %@\n",
+     phrase.length > 0 ? phrase : @"Off",
      keyName,
-     doubleTapEnabled ? @"ON" : @"OFF",
+     tf_shortcut_family_display_name(keyFamily),
+     tf_shortcut_side_display_name(effectiveSide),
+     tf_shortcut_mode_display_name(keyMode),
      keyEnabled ? @"ON" : @"OFF",
      fnListenGranted ? @"Allowed" : @"Denied",
      fnTapActive ? @"Active" : @"Inactive"];
@@ -589,8 +617,9 @@ static NSString *tf_current_diagnostics_text(void) {
                                  tf_running_app_path_local(),
                                  [[NSProcessInfo processInfo] processIdentifier],
                                  micStatus,
-                                 tf_setting_dictation_key(),
-                                 tf_setting_double_tap_enabled(),
+                                 tf_setting_shortcut_key_family(),
+                                 tf_setting_shortcut_side(),
+                                 tf_setting_shortcut_mode(),
                                  tf_fn_listen_access_granted(),
                                  tf_fn_access_ready(),
                                  tf_setting_auto_paste(),
@@ -654,15 +683,12 @@ static NSImage * _Nullable tf_menu_bar_image(void) {
 }
 
 static NSString *tf_modifier_shortcut_phrase(void) {
-    uint32_t key = tf_setting_dictation_key();
-    if (key == TF_DICTATION_KEY_OFF) {
+    TFShortcutKeyFamily family = tf_setting_shortcut_key_family();
+    if (family == TFShortcutKeyFamilyOff) {
         return @"";
     }
-    NSString *name = [NSString stringWithUTF8String:tf_dictation_key_name(key)] ?: @"dictation key";
-    if (tf_setting_double_tap_enabled()) {
-        return [NSString stringWithFormat:@"Hold or double-tap %@", name];
-    }
-    return [NSString stringWithFormat:@"Hold %@", name];
+    TFShortcutSide side = tf_effective_shortcut_side(family, tf_setting_shortcut_side());
+    return tf_shortcut_mode_phrase(family, side, tf_setting_shortcut_mode());
 }
 
 static NSString *tf_toggle_shortcut_phrase(void) {
@@ -673,7 +699,8 @@ static NSString *tf_toggle_shortcut_phrase(void) {
 }
 
 static NSString *tf_shortcut_hint(void) {
-    BOOL modifierActive = (tf_fn_tap_is_active() != 0) && (tf_setting_dictation_key() != TF_DICTATION_KEY_OFF);
+    BOOL modifierActive = (tf_fn_tap_is_active() != 0) &&
+                          (tf_setting_shortcut_key_family() != TFShortcutKeyFamilyOff);
     NSString *modifier = modifierActive ? tf_modifier_shortcut_phrase() : @"";
     NSString *toggle = tf_toggle_shortcut_phrase();
     if (modifier.length > 0 && toggle.length > 0) {
@@ -690,7 +717,8 @@ static NSString *tf_shortcut_hint(void) {
 
 static NSString *tf_status_detail(uint32_t status) {
     NSString *hint = tf_shortcut_hint();
-    uint32_t dictationKey = tf_setting_dictation_key();
+    TFShortcutKeyFamily keyFamily = tf_setting_shortcut_key_family();
+    TFShortcutMode keyMode = tf_setting_shortcut_mode();
     NSString *keyName = tf_dictation_key_label();
     switch (status) {
         case TF_READY:
@@ -703,7 +731,7 @@ static NSString *tf_status_detail(uint32_t status) {
             if (hint.length > 0) {
                 return [NSString stringWithFormat:@"%@ to dictate.", hint];
             }
-            if (dictationKey != TF_DICTATION_KEY_OFF) {
+            if (keyFamily != TFShortcutKeyFamilyOff) {
                 return [NSString stringWithFormat:@"Allow Input Monitoring for %@ in Settings, or use this menu.", keyName];
             }
             if (!tf_toggle_shortcut_is_none(tf_setting_toggle_shortcut())) {
@@ -717,7 +745,8 @@ static NSString *tf_status_detail(uint32_t status) {
             if (gHoldOwnedCapture) {
                 return [NSString stringWithFormat:@"Release %@ to transcribe, or press Esc to cancel.", keyName];
             }
-            if (dictationKey != TF_DICTATION_KEY_OFF && tf_fn_tap_is_active() && tf_setting_double_tap_enabled()) {
+            if (keyFamily != TFShortcutKeyFamilyOff && tf_fn_tap_is_active() &&
+                keyMode != TFShortcutModeHold) {
                 return [NSString stringWithFormat:@"Double-tap %@ or press Esc to cancel, or click Stop to transcribe.", keyName];
             }
             if (gHotKeyRegistered && !tf_toggle_shortcut_is_none(gToggleShortcut)) {
@@ -1088,9 +1117,11 @@ static void tf_perform_escape_cancel(void) {
 }
 
 static void tf_sync_fn_tap_quietly(void) {
-    uint32_t key = tf_setting_dictation_key();
-    BOOL enabled = (key != TF_DICTATION_KEY_OFF);
-    tf_fn_tap_set_trigger(key, tf_setting_double_tap_enabled() ? 1 : 0);
+    TFShortcutKeyFamily family = tf_setting_shortcut_key_family();
+    TFShortcutSide side = tf_setting_shortcut_side();
+    TFShortcutMode mode = tf_setting_shortcut_mode();
+    BOOL enabled = (family != TFShortcutKeyFamilyOff);
+    tf_fn_tap_set_shortcut((int)family, (int)side, (int)mode);
     if (!enabled) {
         tf_cancel_pending_fn_hold();
     }
@@ -1290,7 +1321,7 @@ static void tf_fn_status_callback(void) {
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
-    if (tf_setting_dictation_key() != TF_DICTATION_KEY_OFF &&
+    if (tf_setting_shortcut_key_family() != TFShortcutKeyFamilyOff &&
         !tf_fn_tap_is_active() && tf_fn_tap_access_granted()) {
         tf_sync_fn_tap_quietly();
     }
@@ -1650,8 +1681,7 @@ void tf_request_dictation_toggle(void) {
 }
 
 void tf_request_fn_access(void) {
-    uint32_t key = tf_setting_dictation_key();
-    BOOL keyEnabled = (key != TF_DICTATION_KEY_OFF);
+    BOOL keyEnabled = (tf_setting_shortcut_key_family() != TFShortcutKeyFamilyOff);
     NSString *keyName = tf_dictation_key_label();
     if (tf_fn_tap_access_granted()) {
         if (keyEnabled) {
@@ -1664,9 +1694,7 @@ void tf_request_fn_access(void) {
         if (!keyEnabled) {
             gLastOutcomeDetail = @"Input Monitoring is allowed. Choose a dictation key in Settings.";
         } else if (tf_fn_tap_is_active()) {
-            gLastOutcomeDetail = tf_setting_double_tap_enabled()
-                ? [NSString stringWithFormat:@"%@ hold and double-tap are ready.", keyName]
-                : [NSString stringWithFormat:@"%@ hold-to-talk is ready.", keyName];
+            gLastOutcomeDetail = tf_modifier_ready_detail();
         } else {
             gLastOutcomeDetail = [NSString stringWithFormat:@"Input Monitoring is allowed, but the %@ listener failed to start. Quit and reopen this exact app.", keyName];
         }
@@ -1679,9 +1707,7 @@ void tf_request_fn_access(void) {
         if (!keyEnabled) {
             gLastOutcomeDetail = @"Input Monitoring is allowed. Choose a dictation key in Settings.";
         } else if (tf_fn_tap_is_active()) {
-            gLastOutcomeDetail = tf_setting_double_tap_enabled()
-                ? [NSString stringWithFormat:@"%@ hold and double-tap are ready.", keyName]
-                : [NSString stringWithFormat:@"%@ hold-to-talk is ready.", keyName];
+            gLastOutcomeDetail = tf_modifier_ready_detail();
         } else {
             gLastOutcomeDetail = [NSString stringWithFormat:@"Input Monitoring allowed, but the %@ listener failed to start. Quit and reopen this exact app.", keyName];
         }

@@ -127,6 +127,83 @@ int main(void) {
         check(tf_toggle_shortcut_encode(none, encoded, sizeof(encoded)) && encoded[0] == '\0',
               "Encode none yields empty string.");
 
+        /* Family/side/mode pure model: keycodes, flags, Either matching, Fn, Off. */
+        check(tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_OPTION) == kCGEventFlagMaskAlternate &&
+              tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_FN) == kCGEventFlagMaskSecondaryFn &&
+              tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_COMMAND) == kCGEventFlagMaskCommand &&
+              tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_CONTROL) == kCGEventFlagMaskControl &&
+              tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_SHIFT) == kCGEventFlagMaskShift &&
+              tf_shortcut_family_flag_mask(TF_SHORTCUT_FAMILY_OFF) == 0,
+              "Shortcut family flag masks must match each modifier.");
+
+        const struct {
+            int family;
+            int64_t left;
+            int64_t right;
+        } familyKeys[] = {
+            { TF_SHORTCUT_FAMILY_OPTION, kVK_Option, kVK_RightOption },
+            { TF_SHORTCUT_FAMILY_COMMAND, kVK_Command, kVK_RightCommand },
+            { TF_SHORTCUT_FAMILY_CONTROL, kVK_Control, kVK_RightControl },
+            { TF_SHORTCUT_FAMILY_SHIFT, kVK_Shift, kVK_RightShift },
+        };
+        for (size_t i = 0; i < sizeof(familyKeys) / sizeof(familyKeys[0]); i++) {
+            int f = familyKeys[i].family;
+            int64_t left = familyKeys[i].left;
+            int64_t right = familyKeys[i].right;
+            check(tf_shortcut_family_left_keycode(f) == left &&
+                  tf_shortcut_family_right_keycode(f) == right,
+                  "Left/right keycodes must map per family.");
+            check(tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_LEFT, left) &&
+                  !tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_LEFT, right),
+                  "Left side matches only the left keycode.");
+            check(tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_RIGHT, right) &&
+                  !tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_RIGHT, left),
+                  "Right side matches only the right keycode.");
+            check(tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_EITHER, left) &&
+                  tf_shortcut_keycode_matches(f, TF_SHORTCUT_SIDE_EITHER, right),
+                  "Either side matches both left and right keycodes.");
+        }
+        check(tf_shortcut_family_left_keycode(TF_SHORTCUT_FAMILY_FN) == kVK_Function &&
+              tf_shortcut_family_right_keycode(TF_SHORTCUT_FAMILY_FN) == kVK_Function &&
+              tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_LEFT, kVK_Function) &&
+              tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_RIGHT, kVK_Function) &&
+              tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_EITHER, kVK_Function) &&
+              !tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_EITHER, kVK_Option),
+              "Fn is a single key matched regardless of side.");
+        check(!tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_OFF, TF_SHORTCUT_SIDE_EITHER, kVK_RightOption) &&
+              !tf_shortcut_keycode_matches(TF_SHORTCUT_FAMILY_OFF, TF_SHORTCUT_SIDE_LEFT, kVK_Option),
+              "Off matches no keycodes.");
+
+        /* Display strings and keycap previews for family/side/mode. */
+        check([tf_shortcut_key_display_name(TFShortcutKeyFamilyOption, TFShortcutSideRight) isEqualToString:@"Right Option"] &&
+              [tf_shortcut_key_display_name(TFShortcutKeyFamilyCommand, TFShortcutSideEither) isEqualToString:@"Either Command"] &&
+              [tf_shortcut_key_display_name(TFShortcutKeyFamilyControl, TFShortcutSideLeft) isEqualToString:@"Left Control"] &&
+              [tf_shortcut_key_display_name(TFShortcutKeyFamilyFn, TFShortcutSideEither) isEqualToString:@"Fn (Globe)"] &&
+              [tf_shortcut_key_display_name(TFShortcutKeyFamilyOff, TFShortcutSideEither) isEqualToString:@"Off"],
+              "Shortcut key display names must describe family/side accurately.");
+        check([tf_shortcut_mode_phrase(TFShortcutKeyFamilyOption, TFShortcutSideRight, TFShortcutModeHoldOrDoubleTap)
+               isEqualToString:@"Hold or double-tap Right Option"] &&
+              [tf_shortcut_mode_phrase(TFShortcutKeyFamilyCommand, TFShortcutSideEither, TFShortcutModeDoubleTap)
+               isEqualToString:@"Double-tap Either Command"] &&
+              [tf_shortcut_mode_phrase(TFShortcutKeyFamilyOption, TFShortcutSideLeft, TFShortcutModeHold)
+               isEqualToString:@"Hold Left Option"] &&
+              [tf_shortcut_mode_phrase(TFShortcutKeyFamilyFn, TFShortcutSideEither, TFShortcutModeHoldOrDoubleTap)
+               isEqualToString:@"Hold or double-tap Fn (Globe)"] &&
+              [tf_shortcut_mode_phrase(TFShortcutKeyFamilyOff, TFShortcutSideEither, TFShortcutModeHold) isEqualToString:@""],
+              "Shortcut mode phrases must describe family/side/mode accurately.");
+        NSArray<NSString *> *optionCaps = tf_shortcut_keycap_titles(TFShortcutKeyFamilyOption, TFShortcutSideRight);
+        check(optionCaps.count == 2 && [optionCaps[0] isEqualToString:@"⌥"] &&
+              [optionCaps[1] isEqualToString:@"Right"],
+              "Right Option keycap preview.");
+        NSArray<NSString *> *eitherCaps = tf_shortcut_keycap_titles(TFShortcutKeyFamilyCommand, TFShortcutSideEither);
+        check(eitherCaps.count == 2 && [eitherCaps[0] isEqualToString:@"⌘"] &&
+              [eitherCaps[1] isEqualToString:@"Either"],
+              "Either Command keycap preview.");
+        NSArray<NSString *> *fnCaps = tf_shortcut_keycap_titles(TFShortcutKeyFamilyFn, TFShortcutSideEither);
+        check(fnCaps.count == 1 && [fnCaps[0] isEqualToString:@"fn"], "Fn keycap preview.");
+        NSArray<NSString *> *offCaps = tf_shortcut_keycap_titles(TFShortcutKeyFamilyOff, TFShortcutSideEither);
+        check(offCaps.count == 1 && [offCaps[0] isEqualToString:@"Off"], "Off keycap preview.");
+
         puts("Shortcut model, validation, display, and encoding tests passed.");
     }
     return EXIT_SUCCESS;

@@ -1545,6 +1545,47 @@ static void test_sound_effects_setting_ui(void) {
           "Programmatic sound preference change must sync the Settings switch OFF.");
 }
 
+static void test_setup_shortcut_mode_copy(void) {
+    reset_env();
+    gTestMicStatus = AVAuthorizationStatusAuthorized;
+    gTestFnReady = YES;
+    gTestFnListenGranted = YES;
+    tf_set_pref_shortcut_key_family(TFShortcutKeyFamilyCommand);
+    tf_set_pref_shortcut_side(TFShortcutSideEither);
+    tf_set_pref_shortcut_mode(TFShortcutModeDoubleTap);
+    tf_show_setup();
+    [gSetup nextStep:nil];
+    [gSetup nextStep:nil];
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFn &&
+          [gSetup.stepHeading.stringValue isEqualToString:@"Set up Either Command"],
+          "Setup heading must describe Either Command.");
+    check([gSetup.fnInstructions.stringValue containsString:@"Double-tap Either Command"] &&
+          ![gSetup.fnInstructions.stringValue containsString:@"Hold Either Command"],
+          "Double-tap setup instructions must not mention hold.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFinish &&
+          [gSetup.finishShortcut.stringValue containsString:@"double-tap Either Command"] &&
+          ![gSetup.finishShortcut.stringValue containsString:@"hold Either Command"],
+          "Finish instructions must describe Double-tap Either Command.");
+
+    tf_set_pref_shortcut_key_family(TFShortcutKeyFamilyOption);
+    tf_set_pref_shortcut_side(TFShortcutSideLeft);
+    tf_set_pref_shortcut_mode(TFShortcutModeHold);
+    [gSetup previousStep:nil];
+    [gSetup refreshPermissions];
+    check(gSetup.step == TFSetupFn &&
+          [gSetup.stepHeading.stringValue isEqualToString:@"Set up Left Option"] &&
+          [gSetup.fnInstructions.stringValue containsString:@"Hold Left Option"] &&
+          ![gSetup.fnInstructions.stringValue containsString:@"Double-tap"],
+          "Hold-only setup instructions must not mention double-tap.");
+    [gSetup nextStep:nil];
+    [gSetup refreshPermissions];
+    check([gSetup.finishShortcut.stringValue containsString:@"hold Left Option"] &&
+          ![gSetup.finishShortcut.stringValue containsString:@"double-tap Left Option"],
+          "Hold-only finish instructions must not mention double-tap.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1561,6 +1602,7 @@ int main(void) {
         test_onboarding_model_step_mandatory();
         test_setup_fn_and_paste_cleanup();
         test_isolated_practice_and_finish();
+        test_setup_shortcut_mode_copy();
         test_language_download_keeps_active_language();
         test_actions_finder_reveal_and_explicit_toggles();
         test_settings_redesign_states_menu_and_polling();

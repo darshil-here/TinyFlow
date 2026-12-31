@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 /*
  * Permission-free mocked tests for native/hotkey.m covering:
@@ -503,6 +504,166 @@ static void test_default_trigger_is_right_option_double_tap(void) {
           "Default controller must use Right Option with double-tap ON.");
 }
 
+static void test_shortcut_family_side_mode_live_configuration(void) {
+    reset_mocks();
+    gMockPreflight = true;
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_COMMAND, TF_SHORTCUT_SIDE_EITHER,
+                           TF_SHORTCUT_MODE_DOUBLE_TAP);
+    check(tf_fn_tap_set_enabled(1) == 1, "Either Command Double-tap tap must activate.");
+    CGEventTapCallBack cb = gLastTapCallback;
+    check(cb != NULL, "Callback must be captured.");
+    int dummyProxy = 0;
+    CGEventTapProxy proxy = (CGEventTapProxy)&dummyProxy;
+    int createsBefore = gCreateCalls;
+
+    MockEvent optDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
+    MockEvent optUp = { kVK_RightOption, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&optDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&optUp, gLastTapUserInfo);
+    check(gActionCount == 0, "Either Command ignores Option.");
+
+    MockEvent leftCmdDown = { kVK_Command, kCGEventFlagMaskCommand };
+    MockEvent leftCmdUp = { kVK_Command, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftCmdDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftCmdUp, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftCmdDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftCmdUp, gLastTapUserInfo);
+    check(gActionCount == 1 && gActions[0] == TF_FN_ACTION_TOGGLE,
+          "Left Command double-tap toggles in Double-tap mode.");
+
+    MockEvent rightCmdDown = { kVK_RightCommand, kCGEventFlagMaskCommand };
+    MockEvent rightCmdUp = { kVK_RightCommand, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightCmdDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightCmdUp, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightCmdDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightCmdUp, gLastTapUserInfo);
+    check(gActionCount == 2 && gActions[1] == TF_FN_ACTION_TOGGLE,
+          "Right Command double-tap also toggles for Either side.");
+
+    MockEvent escDown = { kVK_Escape, 0 };
+    cb(proxy, kCGEventKeyDown, (CGEventRef)&escDown, gLastTapUserInfo);
+    check(gActionCount == 3 && gActions[2] == TF_FN_ACTION_ESCAPE,
+          "Escape still emits ESCAPE after reconfigure.");
+
+    /* Live reconfiguration while held cancels active hold without reinstalling tap. */
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_RIGHT,
+                           TF_SHORTCUT_MODE_HOLD);
+    MockEvent rightOptDown = { kVK_RightOption, kCGEventFlagMaskAlternate };
+    MockEvent rightOptUp = { kVK_RightOption, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightOptDown, gLastTapUserInfo);
+    check(gActionCount == 4 && gActions[3] == TF_FN_ACTION_HOLD_START,
+          "Hold mode starts hold on Right Option.");
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_SHIFT, TF_SHORTCUT_SIDE_LEFT,
+                           TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+    check(gActionCount == 5 && gActions[4] == TF_FN_ACTION_CANCEL,
+          "Live shortcut change while held cancels active hold.");
+    int afterCancel = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightOptUp, gLastTapUserInfo);
+    check(gActionCount == afterCancel, "Old trigger release after live change emits no action.");
+    MockEvent leftShiftDown = { kVK_Shift, kCGEventFlagMaskShift };
+    MockEvent leftShiftUp = { kVK_Shift, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftShiftDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftShiftUp, gLastTapUserInfo);
+    check(gActionCount == afterCancel + 2 &&
+          gActions[afterCancel] == TF_FN_ACTION_HOLD_START &&
+          gActions[afterCancel + 1] == TF_FN_ACTION_HOLD_END,
+          "New Left Shift trigger works live after reconfigure.");
+    check(gCreateCalls == createsBefore,
+          "Live shortcut changes must not recreate the event tap.");
+
+    /* Fn single key with side forced to Either. */
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_FN, TF_SHORTCUT_SIDE_RIGHT,
+                           TF_SHORTCUT_MODE_DOUBLE_TAP);
+    int fnStart = gActionCount;
+    MockEvent fnDown = { kVK_Function, kCGEventFlagMaskSecondaryFn };
+    MockEvent fnUp = { kVK_Function, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnUp, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&fnUp, gLastTapUserInfo);
+    check(gActionCount == fnStart + 1 && gActions[fnStart] == TF_FN_ACTION_TOGGLE,
+          "Fn double-tap works even when stored side is Right.");
+
+    /* Off disables status and ignores trigger events. */
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_OFF, TF_SHORTCUT_SIDE_EITHER,
+                           TF_SHORTCUT_MODE_HOLD);
+    check(tf_fn_tap_status() == TF_FN_TAP_DISABLED,
+          "Off shortcut must report tap status DISABLED.");
+    int offStart = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightOptDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&rightOptUp, gLastTapUserInfo);
+    check(gActionCount == offStart, "Off ignores trigger events.");
+}
+
+static void test_mode_semantics_through_callback(void) {
+    reset_mocks();
+    gMockPreflight = true;
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_RIGHT,
+                           TF_SHORTCUT_MODE_HOLD);
+    check(tf_fn_tap_set_enabled(1) == 1, "Hold mode tap must activate.");
+    CGEventTapCallBack cb = gLastTapCallback;
+    int dummyProxy = 0;
+    CGEventTapProxy proxy = (CGEventTapProxy)&dummyProxy;
+    MockEvent down = { kVK_RightOption, kCGEventFlagMaskAlternate };
+    MockEvent up = { kVK_RightOption, 0 };
+
+    /* Hold-only: quick double tap only produces hold start/end pairs, never TOGGLE. */
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    check(gActionCount == 4 &&
+          gActions[0] == TF_FN_ACTION_HOLD_START &&
+          gActions[1] == TF_FN_ACTION_HOLD_END &&
+          gActions[2] == TF_FN_ACTION_HOLD_START &&
+          gActions[3] == TF_FN_ACTION_HOLD_END,
+          "Hold mode quick double tap must not toggle.");
+
+    /* Double-tap-only: holding emits nothing; quick double-tap emits TOGGLE only. */
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_RIGHT,
+                           TF_SHORTCUT_MODE_DOUBLE_TAP);
+    int base = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    usleep(160000);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    check(gActionCount == base, "Double-tap mode holding must not start hold.");
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    check(gActionCount == base + 1 && gActions[base] == TF_FN_ACTION_TOGGLE,
+          "Double-tap mode quick double-tap emits TOGGLE only.");
+    base = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    usleep(160000);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    check(gActionCount == base, "Double-tap mode second press held must not toggle or start hold.");
+
+    /* HoldOrDoubleTap with Either side: left and right both work. */
+    tf_fn_tap_set_shortcut(TF_SHORTCUT_FAMILY_OPTION, TF_SHORTCUT_SIDE_EITHER,
+                           TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+    base = gActionCount;
+    MockEvent leftDown = { kVK_Option, kCGEventFlagMaskAlternate };
+    MockEvent leftUp = { kVK_Option, 0 };
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftDown, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&leftUp, gLastTapUserInfo);
+    check(gActionCount == base + 2 &&
+          gActions[base] == TF_FN_ACTION_HOLD_START &&
+          gActions[base + 1] == TF_FN_ACTION_HOLD_END,
+          "Either Option single quick tap is hold start/end.");
+    tf_fn_tap_reset_gesture();
+    base = gActionCount;
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&down, gLastTapUserInfo);
+    cb(proxy, kCGEventFlagsChanged, (CGEventRef)&up, gLastTapUserInfo);
+    check(gActionCount == base + 4 &&
+          gActions[base + 3] == TF_FN_ACTION_TOGGLE,
+          "Either Option right-side double tap toggles.");
+}
+
 int main(void) {
     test_disabled_and_denied_states();
     test_granted_but_unavailable_and_retry();
@@ -510,6 +671,8 @@ int main(void) {
     test_user_disabled_status_distinction();
     test_trigger_configuration_double_tap_and_escape();
     test_default_trigger_is_right_option_double_tap();
+    test_shortcut_family_side_mode_live_configuration();
+    test_mode_semantics_through_callback();
     tf_fn_tap_shutdown();
     puts("Modifier tap readiness, retry, generation-guard, double-tap, and recovery tests passed.");
     return EXIT_SUCCESS;

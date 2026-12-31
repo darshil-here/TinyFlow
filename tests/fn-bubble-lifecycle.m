@@ -35,6 +35,9 @@ static BOOL gTestFnAccessGranted = YES;
 static BOOL gTestFnTapActive = YES;
 static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestDoubleTapEnabled = YES;
+static TFShortcutKeyFamily gTestShortcutFamily = TFShortcutKeyFamilyOption;
+static TFShortcutSide gTestShortcutSide = TFShortcutSideRight;
+static TFShortcutMode gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
 static TinyFlowToggleShortcut gTestToggleShortcut = { -1, 0 };
 static uint32_t gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestTapDoubleTapEnabled = YES;
@@ -309,6 +312,9 @@ NSURL *tf_model_url_for_language(NSString *code) {
 NSString *tf_setting_microphone_uid(void) { return @""; }
 uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
+TFShortcutKeyFamily tf_setting_shortcut_key_family(void) { return gTestShortcutFamily; }
+TFShortcutSide tf_setting_shortcut_side(void) { return gTestShortcutSide; }
+TFShortcutMode tf_setting_shortcut_mode(void) { return gTestShortcutMode; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return gTestSoundEffects; }
@@ -346,6 +352,11 @@ void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; 
 void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {
     gTestTapTriggerKey = key;
     gTestTapDoubleTapEnabled = (double_tap != 0);
+}
+void tf_fn_tap_set_shortcut(int family, int side, int mode) {
+    gTestShortcutFamily = (TFShortcutKeyFamily)family;
+    gTestShortcutSide = (TFShortcutSide)side;
+    gTestShortcutMode = (TFShortcutMode)mode;
 }
 int tf_fn_tap_is_active(void) { return gTestFnTapActive ? 1 : 0; }
 uint32_t tf_fn_tap_status(void) {
@@ -534,6 +545,9 @@ static void reset_state(void) {
     gTestFnTapActive = YES;
     gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestDoubleTapEnabled = YES;
+    gTestShortcutFamily = TFShortcutKeyFamilyOption;
+    gTestShortcutSide = TFShortcutSideRight;
+    gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
     gTestToggleShortcut = tf_toggle_shortcut_none();
     gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestTapDoubleTapEnabled = YES;

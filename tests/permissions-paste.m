@@ -40,6 +40,9 @@ static BOOL gTestSecureEventInput = NO;
 static BOOL gTestAutoPastePref = YES;
 static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestDoubleTapEnabled = YES;
+static TFShortcutKeyFamily gTestShortcutFamily = TFShortcutKeyFamilyOption;
+static TFShortcutSide gTestShortcutSide = TFShortcutSideRight;
+static TFShortcutMode gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
 static TinyFlowToggleShortcut gTestToggleShortcut = { -1, 0 };
 static uint32_t gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestTapDoubleTapEnabled = YES;
@@ -316,6 +319,9 @@ NSURL *tf_model_url_for_language(NSString *code) { (void)code; return nil; }
 NSString *tf_setting_microphone_uid(void) { return @""; }
 uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
+TFShortcutKeyFamily tf_setting_shortcut_key_family(void) { return gTestShortcutFamily; }
+TFShortcutSide tf_setting_shortcut_side(void) { return gTestShortcutSide; }
+TFShortcutMode tf_setting_shortcut_mode(void) { return gTestShortcutMode; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return NO; }
@@ -350,6 +356,11 @@ void tf_fn_tap_configure(TFFnActionCallback a, TFFnStatusCallback s) { (void)a; 
 void tf_fn_tap_set_trigger(uint32_t key, int double_tap) {
     gTestTapTriggerKey = key;
     gTestTapDoubleTapEnabled = (double_tap != 0);
+}
+void tf_fn_tap_set_shortcut(int family, int side, int mode) {
+    gTestShortcutFamily = (TFShortcutKeyFamily)family;
+    gTestShortcutSide = (TFShortcutSide)side;
+    gTestShortcutMode = (TFShortcutMode)mode;
 }
 int tf_fn_tap_is_active(void) { return gTestFnTapActive ? 1 : 0; }
 uint32_t tf_fn_tap_status(void) {
@@ -508,6 +519,9 @@ static void reset_env(void) {
     gTestAutoPastePref = YES;
     gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestDoubleTapEnabled = YES;
+    gTestShortcutFamily = TFShortcutKeyFamilyOption;
+    gTestShortcutSide = TFShortcutSideRight;
+    gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
     gTestToggleShortcut = tf_toggle_shortcut_none();
     gTestTapTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestTapDoubleTapEnabled = YES;
@@ -973,6 +987,9 @@ static void test_fn_fallback_and_explicit_request(void) {
     reset_env();
     gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
     gTestDoubleTapEnabled = YES;
+    gTestShortcutFamily = TFShortcutKeyFamilyOption;
+    gTestShortcutSide = TFShortcutSideRight;
+    gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
     gTestToggleShortcut = tf_toggle_shortcut_none();
     gTestFnAccessGranted = NO;
     gTestFnTapActive = NO;
@@ -984,8 +1001,10 @@ static void test_fn_fallback_and_explicit_request(void) {
     tf_input_preferences_changed();
     check(gTestFnSetEnabledCalls == 1 && gTestLastFnSetEnabled == 1,
           "Preference sync should attempt quiet tap setup when a dictation key is enabled.");
-    check(gTestTapTriggerKey == TF_DICTATION_KEY_RIGHT_OPTION && gTestTapDoubleTapEnabled == YES,
-          "Preference sync should configure Right Option with double-tap enabled.");
+    check(gTestShortcutFamily == TFShortcutKeyFamilyOption &&
+          gTestShortcutSide == TFShortcutSideRight &&
+          gTestShortcutMode == TFShortcutModeHoldOrDoubleTap,
+          "Preference sync should configure Option + Right + Hold or double-tap.");
     check(gTestFnRequestCalls == 0,
           "Preference sync must never call tf_fn_tap_request_access implicitly.");
     check([tf_shortcut_hint() isEqualToString:@""],
@@ -1031,16 +1050,40 @@ static void test_fn_fallback_and_explicit_request(void) {
     reset_env();
     gTestDictationKey = TF_DICTATION_KEY_LEFT_OPTION;
     gTestDoubleTapEnabled = NO;
+    gTestShortcutFamily = TFShortcutKeyFamilyOption;
+    gTestShortcutSide = TFShortcutSideLeft;
+    gTestShortcutMode = TFShortcutModeHold;
     gTestFnAccessGranted = YES;
     tf_input_preferences_changed();
-    check(gTestTapTriggerKey == TF_DICTATION_KEY_LEFT_OPTION && gTestTapDoubleTapEnabled == NO,
-          "Custom dictation key and double-tap preference must be pushed to the tap.");
+    check(gTestShortcutFamily == TFShortcutKeyFamilyOption &&
+          gTestShortcutSide == TFShortcutSideLeft &&
+          gTestShortcutMode == TFShortcutModeHold,
+          "Custom shortcut family, side, and mode must be pushed to the tap.");
     check(tf_fn_access_ready() == YES, "Custom key tap becomes active when access is granted.");
     check([tf_shortcut_hint() containsString:@"Hold Left Option"] &&
           ![tf_shortcut_hint() containsString:@"double-tap"],
-          "Hint must reflect custom key and double-tap OFF.");
+          "Hint must reflect custom key and Hold mode.");
+
+    /* Double-tap Either Command hint and live tap config. */
+    gTestDictationKey = TF_DICTATION_KEY_RIGHT_COMMAND;
+    gTestDoubleTapEnabled = YES;
+    gTestShortcutFamily = TFShortcutKeyFamilyCommand;
+    gTestShortcutSide = TFShortcutSideEither;
+    gTestShortcutMode = TFShortcutModeDoubleTap;
+    tf_input_preferences_changed();
+    check(gTestShortcutFamily == TFShortcutKeyFamilyCommand &&
+          gTestShortcutSide == TFShortcutSideEither &&
+          gTestShortcutMode == TFShortcutModeDoubleTap,
+          "Either Command Double-tap config must be pushed live to the tap.");
+    check([tf_shortcut_hint() isEqualToString:@"Double-tap Either Command"],
+          "Hint must describe Double-tap Either Command accurately.");
+    check([tf_status_detail(TF_RECORDING) containsString:@"Double-tap Either Command"],
+          "Recording status must describe double-tap stop for Either Command.");
 
     gTestDictationKey = TF_DICTATION_KEY_OFF;
+    gTestShortcutFamily = TFShortcutKeyFamilyOff;
+    gTestShortcutSide = TFShortcutSideEither;
+    gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
     tf_input_preferences_changed();
     check(gTestLastFnSetEnabled == 0 && tf_fn_tap_status() == TF_FN_TAP_DISABLED &&
           tf_fn_access_ready() == NO,
@@ -1048,6 +1091,32 @@ static void test_fn_fallback_and_explicit_request(void) {
     check([tf_shortcut_hint() isEqualToString:@""], "Off with no combo produces no shortcut hint.");
     check([tf_status_detail(TF_READY) containsString:@"No shortcut is set"],
           "Off with no combo must show a clear no-shortcut hint.");
+
+    /* Hold-only, Double-tap-only, Fn, and Either hints reflect family/side/mode. */
+    reset_env();
+    gTestFnAccessGranted = YES;
+    gTestFnTapActive = YES;
+    gTestShortcutFamily = TFShortcutKeyFamilyControl;
+    gTestShortcutSide = TFShortcutSideLeft;
+    gTestShortcutMode = TFShortcutModeHold;
+    tf_input_preferences_changed();
+    check([tf_shortcut_hint() isEqualToString:@"Hold Left Control"],
+          "Hold mode hint must not mention double-tap.");
+    check([tf_status_detail(TF_RECORDING) containsString:@"Esc"] &&
+          ![tf_status_detail(TF_RECORDING) containsString:@"Double-tap"],
+          "Hold-mode recording status must not mention double-tap.");
+    gTestShortcutFamily = TFShortcutKeyFamilyShift;
+    gTestShortcutSide = TFShortcutSideEither;
+    gTestShortcutMode = TFShortcutModeDoubleTap;
+    tf_input_preferences_changed();
+    check([tf_shortcut_hint() isEqualToString:@"Double-tap Either Shift"],
+          "Double-tap mode hint must describe Either Shift.");
+    gTestShortcutFamily = TFShortcutKeyFamilyFn;
+    gTestShortcutSide = TFShortcutSideEither;
+    gTestShortcutMode = TFShortcutModeHoldOrDoubleTap;
+    tf_input_preferences_changed();
+    check([tf_shortcut_hint() isEqualToString:@"Hold or double-tap Fn (Globe)"],
+          "Fn hint must describe Fn (Globe) without a side.");
 }
 
 static void test_toggle_shortcut_registration_and_conflict(void) {
@@ -1211,8 +1280,9 @@ static void test_menu_prompts_version_and_diagnostics(void) {
                                            @"/tmp/TinyFlow.app",
                                            4242,
                                            AVAuthorizationStatusAuthorized,
-                                           TF_DICTATION_KEY_RIGHT_OPTION,
-                                           YES,
+                                           TFShortcutKeyFamilyOption,
+                                           TFShortcutSideRight,
+                                           TFShortcutModeHoldOrDoubleTap,
                                            YES, NO,
                                            YES, NO, YES,
                                            diagCombo,
@@ -1221,8 +1291,11 @@ static void test_menu_prompts_version_and_diagnostics(void) {
     check([diag containsString:@"0.2.0 (2)"] &&
           [diag containsString:@"4242"] &&
           [diag containsString:@"/tmp/TinyFlow.app"] &&
-          [diag containsString:@"Dictation Key: Right Option"] &&
-          [diag containsString:@"Double-tap: ON"] &&
+          [diag containsString:@"Dictation Shortcut: Hold or double-tap Right Option"] &&
+          [diag containsString:@"Family: Option"] &&
+          [diag containsString:@"Side: Right"] &&
+          [diag containsString:@"Mode: Hold or double-tap"] &&
+          [diag containsString:@"Pref: ON"] &&
           [diag containsString:@"Listen preflight: Allowed"] &&
           [diag containsString:@"Event tap: Inactive"] &&
           [diag containsString:@"Toggle Shortcut (⌃⇧Space): Registered"] &&
@@ -1230,18 +1303,24 @@ static void test_menu_prompts_version_and_diagnostics(void) {
           [diag containsString:@"Accessibility trust: Trusted"] &&
           [diag containsString:@"Duplicate Instances: None"] &&
           ![diag containsString:@"SECRET_PHRASE_SHOULD_NOT_DIAG"],
-          "Diagnostics must include version, PID, app path, shortcut config, split flags, and zero user text.");
+          "Diagnostics must include version, PID, app path, shortcut family/side/mode, split flags, and zero user text.");
     NSString *dupDiag = tf_format_diagnostics(@"0.2.0 (2)",
                                               @"/tmp/TinyFlow.app",
                                               4242,
                                               AVAuthorizationStatusAuthorized,
-                                              TF_DICTATION_KEY_RIGHT_OPTION,
-                                              YES,
+                                              TFShortcutKeyFamilyCommand,
+                                              TFShortcutSideEither,
+                                              TFShortcutModeDoubleTap,
                                               YES, NO,
                                               YES, NO, YES,
                                               diagCombo,
                                               YES,
                                               2);
+    check([dupDiag containsString:@"Dictation Shortcut: Double-tap Either Command"] &&
+          [dupDiag containsString:@"Family: Command"] &&
+          [dupDiag containsString:@"Side: Either"] &&
+          [dupDiag containsString:@"Mode: Double-tap"],
+          "Diagnostics must describe Double-tap Either Command accurately.");
     check([dupDiag containsString:@"Duplicate Instances: 2 other copy"] &&
           [dupDiag containsString:@"quit duplicates"],
           "Diagnostics must warn when duplicate TinyFlow instances are running.");

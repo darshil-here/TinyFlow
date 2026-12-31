@@ -22,15 +22,103 @@
 static TinyFlowFnState gFnState = {
     .trigger_key = TF_DICTATION_KEY_RIGHT_OPTION,
     .double_tap_enabled = 1,
+    .key_family = TF_SHORTCUT_FAMILY_OPTION,
+    .key_side = TF_SHORTCUT_SIDE_RIGHT,
+    .mode = TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP,
 };
-static uint32_t gFnTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
-static uint8_t gFnDoubleTapEnabled = 1;
+static int gFnFamily = TF_SHORTCUT_FAMILY_OPTION;
+static int gFnSide = TF_SHORTCUT_SIDE_RIGHT;
+static int gFnMode = TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP;
 static CFMachPortRef gFnEventTap = NULL;
 static CFRunLoopSourceRef gFnRunLoopSource = NULL;
 static uint64_t gFnTapGeneration = 0;
 static BOOL gFnTapDesired = NO;
 static TFFnActionCallback gOnFnAction = NULL;
 static TFFnStatusCallback gOnFnStatusChanged = NULL;
+
+static int tf_fn_normalize_family(int family) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_OPTION:
+        case TF_SHORTCUT_FAMILY_FN:
+        case TF_SHORTCUT_FAMILY_COMMAND:
+        case TF_SHORTCUT_FAMILY_CONTROL:
+        case TF_SHORTCUT_FAMILY_SHIFT:
+        case TF_SHORTCUT_FAMILY_OFF:
+            return family;
+        default:
+            return TF_SHORTCUT_FAMILY_OPTION;
+    }
+}
+
+static int tf_fn_normalize_side(int side) {
+    switch (side) {
+        case TF_SHORTCUT_SIDE_LEFT:
+        case TF_SHORTCUT_SIDE_RIGHT:
+        case TF_SHORTCUT_SIDE_EITHER:
+            return side;
+        default:
+            return TF_SHORTCUT_SIDE_RIGHT;
+    }
+}
+
+static int tf_fn_normalize_mode(int mode) {
+    switch (mode) {
+        case TF_SHORTCUT_MODE_HOLD:
+        case TF_SHORTCUT_MODE_DOUBLE_TAP:
+        case TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP:
+            return mode;
+        default:
+            return TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP;
+    }
+}
+
+static uint32_t tf_fn_legacy_trigger_key(int family, int side) {
+    switch (family) {
+        case TF_SHORTCUT_FAMILY_OPTION:
+            return (side == TF_SHORTCUT_SIDE_LEFT) ? TF_DICTATION_KEY_LEFT_OPTION : TF_DICTATION_KEY_RIGHT_OPTION;
+        case TF_SHORTCUT_FAMILY_FN: return TF_DICTATION_KEY_FN;
+        case TF_SHORTCUT_FAMILY_COMMAND: return TF_DICTATION_KEY_RIGHT_COMMAND;
+        case TF_SHORTCUT_FAMILY_CONTROL: return TF_DICTATION_KEY_RIGHT_CONTROL;
+        case TF_SHORTCUT_FAMILY_SHIFT: return TF_DICTATION_KEY_RIGHT_SHIFT;
+        case TF_SHORTCUT_FAMILY_OFF:
+        default:
+            return TF_DICTATION_KEY_OFF;
+    }
+}
+
+static void tf_fn_legacy_trigger_to_shortcut(uint32_t trigger_key, int *family, int *side) {
+    switch (trigger_key) {
+        case TF_DICTATION_KEY_LEFT_OPTION:
+            *family = TF_SHORTCUT_FAMILY_OPTION;
+            *side = TF_SHORTCUT_SIDE_LEFT;
+            break;
+        case TF_DICTATION_KEY_FN:
+            *family = TF_SHORTCUT_FAMILY_FN;
+            *side = TF_SHORTCUT_SIDE_EITHER;
+            break;
+        case TF_DICTATION_KEY_RIGHT_COMMAND:
+            *family = TF_SHORTCUT_FAMILY_COMMAND;
+            *side = TF_SHORTCUT_SIDE_RIGHT;
+            break;
+        case TF_DICTATION_KEY_RIGHT_CONTROL:
+            *family = TF_SHORTCUT_FAMILY_CONTROL;
+            *side = TF_SHORTCUT_SIDE_RIGHT;
+            break;
+        case TF_DICTATION_KEY_RIGHT_SHIFT:
+            *family = TF_SHORTCUT_FAMILY_SHIFT;
+            *side = TF_SHORTCUT_SIDE_RIGHT;
+            break;
+        case TF_DICTATION_KEY_OFF:
+            *family = TF_SHORTCUT_FAMILY_OFF;
+            *side = TF_SHORTCUT_SIDE_EITHER;
+            break;
+        case TF_DICTATION_KEY_RIGHT_OPTION:
+        default:
+            *family = TF_SHORTCUT_FAMILY_OPTION;
+            *side = TF_SHORTCUT_SIDE_RIGHT;
+            break;
+    }
+}
 
 static int64_t tf_fn_now_ms(void) {
     return (int64_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
@@ -42,33 +130,61 @@ void tf_fn_state_reset(TinyFlowFnState *state) {
     }
     uint32_t trigger = state->trigger_key;
     uint8_t double_tap = state->double_tap_enabled;
+    int32_t family = state->key_family;
+    int32_t side = state->key_side;
+    int32_t mode = state->mode;
     memset(state, 0, sizeof(*state));
     state->trigger_key = trigger;
     state->double_tap_enabled = double_tap;
+    state->key_family = family;
+    state->key_side = side;
+    state->mode = mode;
+}
+
+void tf_fn_state_configure_shortcut(TinyFlowFnState *state, int family, int side, int mode) {
+    if (state == NULL) {
+        return;
+    }
+    int normalizedFamily = tf_fn_normalize_family(family);
+    int normalizedSide = tf_fn_normalize_side(side);
+    int normalizedMode = tf_fn_normalize_mode(mode);
+    if (normalizedFamily == TF_SHORTCUT_FAMILY_FN ||
+        normalizedFamily == TF_SHORTCUT_FAMILY_OFF) {
+        normalizedSide = TF_SHORTCUT_SIDE_EITHER;
+    }
+    memset(state, 0, sizeof(*state));
+    state->trigger_key = tf_fn_legacy_trigger_key(normalizedFamily, normalizedSide);
+    state->double_tap_enabled = (normalizedMode != TF_SHORTCUT_MODE_HOLD) ? 1 : 0;
+    state->key_family = normalizedFamily;
+    state->key_side = normalizedSide;
+    state->mode = normalizedMode;
+    state->active_keycode = -1;
 }
 
 void tf_fn_state_configure(TinyFlowFnState *state, uint32_t trigger_key, int double_tap_enabled) {
     if (state == NULL) {
         return;
     }
-    memset(state, 0, sizeof(*state));
-    state->trigger_key = trigger_key;
-    state->double_tap_enabled = double_tap_enabled ? 1 : 0;
+    int family = TF_SHORTCUT_FAMILY_OPTION;
+    int side = TF_SHORTCUT_SIDE_RIGHT;
+    tf_fn_legacy_trigger_to_shortcut(trigger_key, &family, &side);
+    int mode = double_tap_enabled ? TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP : TF_SHORTCUT_MODE_HOLD;
+    tf_fn_state_configure_shortcut(state, family, side, mode);
 }
 
-static uint64_t tf_fn_chord_modifier_mask(uint32_t trigger_key) {
+static uint64_t tf_fn_chord_modifier_mask(int family) {
     uint64_t mask = kCGEventFlagMaskShift |
                     kCGEventFlagMaskControl |
                     kCGEventFlagMaskAlternate |
                     kCGEventFlagMaskCommand |
                     kCGEventFlagMaskSecondaryFn |
                     kCGEventFlagMaskHelp;
-    mask &= ~tf_dictation_key_flag_mask(trigger_key);
+    mask &= ~tf_shortcut_family_flag_mask(family);
     return mask;
 }
 
-static BOOL tf_fn_trigger_flag_set(uint64_t flags, uint32_t trigger_key) {
-    uint64_t mask = tf_dictation_key_flag_mask(trigger_key);
+static BOOL tf_fn_trigger_flag_set(uint64_t flags, int family) {
+    uint64_t mask = tf_shortcut_family_flag_mask(family);
     return (mask != 0 && (flags & mask) != 0);
 }
 
@@ -130,9 +246,11 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
         return TF_FN_ACTION_NONE;
     }
 
-    uint32_t trigger_key = state->trigger_key;
-    int64_t trigger_keycode = tf_dictation_key_keycode(trigger_key);
-    if (trigger_key == TF_DICTATION_KEY_OFF || trigger_keycode < 0) {
+    int family = state->key_family;
+    int side = state->key_side;
+    int mode = state->mode;
+    if (family == TF_SHORTCUT_FAMILY_OFF ||
+        tf_shortcut_family_flag_mask(family) == 0) {
         if (event_kind == TF_FN_EVENT_TAP_TIMEOUT || event_kind == TF_FN_EVENT_TAP_USER_DISABLED) {
             tf_fn_state_reset(state);
         }
@@ -151,7 +269,7 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
             if (!state->trigger_down) {
                 return TF_FN_ACTION_NONE;
             }
-            if (keycode == trigger_keycode) {
+            if (keycode == state->active_keycode) {
                 return TF_FN_ACTION_NONE;
             }
             uint8_t was_active = state->hold_active;
@@ -164,36 +282,54 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
 
         case TF_FN_EVENT_FLAGS_CHANGED: {
             tf_fn_track_modifier_key(state, keycode, flags);
-            uint64_t chord_mask = tf_fn_chord_modifier_mask(trigger_key);
+            uint64_t chord_mask = tf_fn_chord_modifier_mask(family);
 
-            if (keycode == trigger_keycode) {
-                BOOL trigger_bit = tf_fn_trigger_flag_set(flags, trigger_key);
+            if (tf_shortcut_keycode_matches(family, side, keycode)) {
+                BOOL trigger_bit = tf_fn_trigger_flag_set(flags, family);
                 if (trigger_bit) {
                     if (state->trigger_down) {
-                        /* Key repeat or duplicate flags event while held. */
-                        return TF_FN_ACTION_NONE;
+                        if (keycode == state->active_keycode) {
+                            /* Key repeat or duplicate flags event while held. */
+                            return TF_FN_ACTION_NONE;
+                        }
+                        /* Opposite-side trigger key pressed while held (Either): chord cancel. */
+                        uint8_t was_active = state->hold_active;
+                        state->hold_active = 0;
+                        state->combo_cancelled = 1;
+                        state->tap_candidate = 0;
+                        state->last_tap_valid = 0;
+                        return was_active ? TF_FN_ACTION_CANCEL : TF_FN_ACTION_NONE;
                     }
                     state->trigger_down = 1;
+                    state->active_keycode = keycode;
                     state->press_ms = now_ms;
                     state->hold_active = 0;
                     state->combo_cancelled = 0;
                     state->tap_candidate = 0;
 
                     BOOL has_chord = ((flags & chord_mask) != 0) ||
-                                     (tf_fn_other_modifiers_down(state, trigger_keycode) != 0);
+                                     (tf_fn_other_modifiers_down(state, keycode) != 0);
                     if (has_chord) {
                         state->combo_cancelled = 1;
                         state->last_tap_valid = 0;
                         return TF_FN_ACTION_NONE;
                     }
 
-                    state->hold_active = 1;
-                    if (state->double_tap_enabled && state->last_tap_valid &&
+                    BOOL double_tap_mode = (mode == TF_SHORTCUT_MODE_DOUBLE_TAP ||
+                                            mode == TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+                    BOOL hold_mode = (mode == TF_SHORTCUT_MODE_HOLD ||
+                                      mode == TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP);
+                    if (double_tap_mode && state->last_tap_valid &&
                         now_ms >= state->last_tap_ms &&
                         (now_ms - state->last_tap_ms) <= TF_FN_DOUBLE_TAP_WINDOW_MS) {
                         state->tap_candidate = 1;
                     }
-                    return TF_FN_ACTION_HOLD_START;
+                    if (hold_mode) {
+                        state->hold_active = 1;
+                        return TF_FN_ACTION_HOLD_START;
+                    }
+                    /* Double-tap-only mode never starts hold on press. */
+                    return TF_FN_ACTION_NONE;
                 }
 
                 if (!state->trigger_down) {
@@ -209,6 +345,7 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
                     elapsed = 0;
                 }
                 state->trigger_down = 0;
+                state->active_keycode = -1;
                 state->hold_active = 0;
                 state->combo_cancelled = 0;
                 state->tap_candidate = 0;
@@ -221,20 +358,33 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
 
                 if (elapsed >= TF_FN_HOLD_DELAY_MS) {
                     state->last_tap_valid = 0;
+                    if (mode == TF_SHORTCUT_MODE_DOUBLE_TAP) {
+                        return TF_FN_ACTION_NONE;
+                    }
                     return was_active ? TF_FN_ACTION_HOLD_END : TF_FN_ACTION_NONE;
                 }
 
                 /* Quick tap: confirm a double-tap or remember this as the first tap. */
-                if (state->double_tap_enabled && was_candidate) {
-                    state->last_tap_valid = 0;
-                    return TF_FN_ACTION_TOGGLE;
-                }
-                if (state->double_tap_enabled) {
+                if (mode == TF_SHORTCUT_MODE_DOUBLE_TAP) {
+                    if (was_candidate) {
+                        state->last_tap_valid = 0;
+                        return TF_FN_ACTION_TOGGLE;
+                    }
                     state->last_tap_valid = 1;
                     state->last_tap_ms = now_ms;
-                } else {
-                    state->last_tap_valid = 0;
+                    return TF_FN_ACTION_NONE;
                 }
+                if (mode == TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP) {
+                    if (was_candidate) {
+                        state->last_tap_valid = 0;
+                        return TF_FN_ACTION_TOGGLE;
+                    }
+                    state->last_tap_valid = 1;
+                    state->last_tap_ms = now_ms;
+                    return was_active ? TF_FN_ACTION_HOLD_END : TF_FN_ACTION_NONE;
+                }
+                /* Hold-only mode ignores single and double quick taps. */
+                state->last_tap_valid = 0;
                 return was_active ? TF_FN_ACTION_HOLD_END : TF_FN_ACTION_NONE;
             }
 
@@ -252,7 +402,7 @@ uint32_t tf_fn_state_step(TinyFlowFnState *state,
             }
 
             BOOL has_chord = ((flags & chord_mask) != 0) ||
-                             (tf_fn_other_modifiers_down(state, trigger_keycode) != 0);
+                             (tf_fn_other_modifiers_down(state, state->active_keycode) != 0);
             if (has_chord) {
                 uint8_t was_active = state->hold_active;
                 state->hold_active = 0;
@@ -438,21 +588,39 @@ void tf_fn_tap_configure(TFFnActionCallback on_action,
                          TFFnStatusCallback on_status_changed) {
     gOnFnAction = on_action;
     gOnFnStatusChanged = on_status_changed;
-    gFnTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
-    gFnDoubleTapEnabled = 1;
-    tf_fn_state_configure(&gFnState, gFnTriggerKey, gFnDoubleTapEnabled);
+    gFnFamily = TF_SHORTCUT_FAMILY_OPTION;
+    gFnSide = TF_SHORTCUT_SIDE_RIGHT;
+    gFnMode = TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP;
+    tf_fn_state_configure_shortcut(&gFnState, gFnFamily, gFnSide, gFnMode);
 }
 
-void tf_fn_tap_set_trigger(uint32_t trigger_key, int double_tap_enabled) {
-    uint8_t double_tap = double_tap_enabled ? 1 : 0;
-    if (gFnTriggerKey == trigger_key && gFnDoubleTapEnabled == double_tap) {
+void tf_fn_tap_set_shortcut(int family, int side, int mode) {
+    int normalizedFamily = tf_fn_normalize_family(family);
+    int normalizedSide = tf_fn_normalize_side(side);
+    int normalizedMode = tf_fn_normalize_mode(mode);
+    if (normalizedFamily == TF_SHORTCUT_FAMILY_FN ||
+        normalizedFamily == TF_SHORTCUT_FAMILY_OFF) {
+        normalizedSide = TF_SHORTCUT_SIDE_EITHER;
+    }
+    if (gFnFamily == normalizedFamily &&
+        gFnSide == normalizedSide &&
+        gFnMode == normalizedMode) {
         return;
     }
     uint32_t action = tf_fn_state_step(&gFnState, TF_FN_EVENT_TAP_USER_DISABLED, 0, 0, 0);
     tf_fn_emit_action(action);
-    gFnTriggerKey = trigger_key;
-    gFnDoubleTapEnabled = double_tap;
-    tf_fn_state_configure(&gFnState, gFnTriggerKey, gFnDoubleTapEnabled);
+    gFnFamily = normalizedFamily;
+    gFnSide = normalizedSide;
+    gFnMode = normalizedMode;
+    tf_fn_state_configure_shortcut(&gFnState, gFnFamily, gFnSide, gFnMode);
+}
+
+void tf_fn_tap_set_trigger(uint32_t trigger_key, int double_tap_enabled) {
+    int family = TF_SHORTCUT_FAMILY_OPTION;
+    int side = TF_SHORTCUT_SIDE_RIGHT;
+    tf_fn_legacy_trigger_to_shortcut(trigger_key, &family, &side);
+    int mode = double_tap_enabled ? TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP : TF_SHORTCUT_MODE_HOLD;
+    tf_fn_tap_set_shortcut(family, side, mode);
 }
 
 int tf_fn_tap_is_active(void) {
@@ -460,7 +628,7 @@ int tf_fn_tap_is_active(void) {
 }
 
 uint32_t tf_fn_tap_status(void) {
-    if (!gFnTapDesired || gFnTriggerKey == TF_DICTATION_KEY_OFF) {
+    if (!gFnTapDesired || gFnFamily == TF_SHORTCUT_FAMILY_OFF) {
         return TF_FN_TAP_DISABLED;
     }
     if (gFnEventTap != NULL && CGEventTapIsEnabled(gFnEventTap)) {
@@ -504,9 +672,10 @@ void tf_fn_tap_reset_gesture(void) {
 
 void tf_fn_tap_shutdown(void) {
     gFnTapDesired = NO;
-    gFnTriggerKey = TF_DICTATION_KEY_RIGHT_OPTION;
-    gFnDoubleTapEnabled = 1;
-    tf_fn_state_configure(&gFnState, gFnTriggerKey, gFnDoubleTapEnabled);
+    gFnFamily = TF_SHORTCUT_FAMILY_OPTION;
+    gFnSide = TF_SHORTCUT_SIDE_RIGHT;
+    gFnMode = TF_SHORTCUT_MODE_HOLD_OR_DOUBLE_TAP;
+    tf_fn_state_configure_shortcut(&gFnState, gFnFamily, gFnSide, gFnMode);
     tf_fn_teardown_tap();
     gOnFnAction = NULL;
     gOnFnStatusChanged = NULL;
