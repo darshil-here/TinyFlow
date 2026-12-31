@@ -306,6 +306,8 @@ static void tf_history_lowercase(uint8_t *bytes, NSUInteger length) {
 // byte comparisons without losing width or diacritic equivalence.
 static NSUInteger tf_history_fold_entry(TFHistoryEntry *entry, NSMutableData *scratch) {
     NSString *text = entry.text, *app = entry.appName, *bundle = entry.bundleIdentifier;
+    // Avoid converting an entire multilingual transcript just to reject it.
+    if (![text canBeConvertedToEncoding:NSASCIIStringEncoding]) return 0;
     NSUInteger length = text.length + app.length + bundle.length + 2;
     if (scratch.length < length) scratch.length = length;
     uint8_t *bytes = scratch.mutableBytes;
