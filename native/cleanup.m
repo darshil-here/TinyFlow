@@ -12,15 +12,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 #pragma mark - Character Sets and Word Lists
 
-static NSCharacterSet *tf_cleanup_boundary_punctuation(void) {
-    static NSCharacterSet *set = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        set = [NSCharacterSet characterSetWithCharactersInString:@".,!?;:()[]{}…\"'“”‘’«»"];
-    });
-    return set;
-}
-
 static NSCharacterSet *tf_cleanup_sentence_punctuation(void) {
     static NSCharacterSet *set = nil;
     static dispatch_once_t onceToken;
@@ -257,22 +248,51 @@ static NSRegularExpression *tf_cleanup_formattable_number_regex(void) {
 
 #pragma mark - Token Helpers
 
+static inline BOOL tf_cleanup_is_boundary_punctuation(unichar c) {
+    switch (c) {
+        case '.': case ',': case '!': case '?': case ';': case ':':
+        case '(': case ')': case '[': case ']': case '{': case '}':
+        case 0x2026: // horizontal ellipsis
+        case '"': case '\'':
+        case 0x201C: case 0x201D: // curly double quotes
+        case 0x2018: case 0x2019: // curly single quotes
+        case 0x00AB: case 0x00BB: // guillemets
+            return YES;
+        default:
+            return NO;
+    }
+}
+
 static void tf_cleanup_split_token(NSString *token,
                                    NSString * _Nullable * _Nullable outLeading,
                                    NSString * _Nullable * _Nullable outCore,
                                    NSString * _Nullable * _Nullable outTrailing) {
-    NSCharacterSet *punct = tf_cleanup_boundary_punctuation();
     NSUInteger len = token.length;
+    if (len == 0) {
+        if (outLeading != NULL) *outLeading = @"";
+        if (outCore != NULL) *outCore = @"";
+        if (outTrailing != NULL) *outTrailing = token;
+        return;
+    }
+    unichar first = [token characterAtIndex:0];
+    unichar last = [token characterAtIndex:len - 1];
+    if (!tf_cleanup_is_boundary_punctuation(first) &&
+        !tf_cleanup_is_boundary_punctuation(last)) {
+        if (outLeading != NULL) *outLeading = @"";
+        if (outCore != NULL) *outCore = token;
+        if (outTrailing != NULL) *outTrailing = @"";
+        return;
+    }
     NSUInteger start = 0;
     while (start < len) {
         unichar c = [token characterAtIndex:start];
-        if (![punct characterIsMember:c]) break;
+        if (!tf_cleanup_is_boundary_punctuation(c)) break;
         start++;
     }
     NSUInteger end = len;
     while (end > start) {
         unichar c = [token characterAtIndex:end - 1];
-        if (![punct characterIsMember:c]) break;
+        if (!tf_cleanup_is_boundary_punctuation(c)) break;
         end--;
     }
     if (start >= end) {
@@ -282,9 +302,12 @@ static void tf_cleanup_split_token(NSString *token,
         if (outTrailing != NULL) *outTrailing = token;
         return;
     }
-    if (outLeading != NULL) *outLeading = [token substringToIndex:start];
-    if (outCore != NULL) *outCore = [token substringWithRange:NSMakeRange(start, end - start)];
-    if (outTrailing != NULL) *outTrailing = [token substringFromIndex:end];
+    if (outLeading != NULL) *outLeading = start == 0 ? @"" : [token substringToIndex:start];
+    if (outCore != NULL) {
+        *outCore = (start == 0 && end == len) ? token
+                                              : [token substringWithRange:NSMakeRange(start, end - start)];
+    }
+    if (outTrailing != NULL) *outTrailing = end == len ? @"" : [token substringFromIndex:end];
 }
 
 static NSString *tf_cleanup_token_leading(NSString *token) {
@@ -310,8 +333,12 @@ static NSString *tf_cleanup_token_core_lower(NSString *token) {
 }
 
 static BOOL tf_cleanup_token_is_plain(NSString *token) {
-    return tf_cleanup_token_leading(token).length == 0 &&
-           tf_cleanup_token_trailing(token).length == 0;
+    NSUInteger len = token.length;
+    if (len == 0) return YES;
+    unichar first = [token characterAtIndex:0];
+    if (tf_cleanup_is_boundary_punctuation(first)) return NO;
+    unichar last = [token characterAtIndex:len - 1];
+    return !tf_cleanup_is_boundary_punctuation(last);
 }
 
 static BOOL tf_cleanup_ascii_alnum(NSString *s) {
@@ -861,17 +888,22 @@ static NSArray<NSString *> *tf_cleanup_convert_spoken_numbers(NSArray<NSString *
         NSString *core = tf_cleanup_token_core(tok);
 
         if (core.length > 0 && tf_cleanup_token_trailing(tok).length == 0) {
-            NSRange full = NSMakeRange(0, core.length);
-            if ([tf_cleanup_plain_number_regex() firstMatchInString:core options:0 range:full] != nil) {
-                NSUInteger pConsumed = 0;
-                if (tf_cleanup_percent_suffix_at(tokens, i + 1, &pConsumed)) {
-                    NSString *pTok = tokens[i + pConsumed];
-                    NSString *replacement = [NSString stringWithFormat:@"%@%@%%%@",
-                                             tf_cleanup_token_leading(tok), core,
-                                             tf_cleanup_token_trailing(pTok)];
-                    [out addObject:replacement];
-                    i += 1 + pConsumed;
-                    continue;
+            unichar firstCore = [core characterAtIndex:0];
+            BOOL couldBePlainNumber = (firstCore >= '0' && firstCore <= '9') ||
+                                      firstCore == '+' || firstCore == '-';
+            if (couldBePlainNumber) {
+                NSRange full = NSMakeRange(0, core.length);
+                if ([tf_cleanup_plain_number_regex() firstMatchInString:core options:0 range:full] != nil) {
+                    NSUInteger pConsumed = 0;
+                    if (tf_cleanup_percent_suffix_at(tokens, i + 1, &pConsumed)) {
+                        NSString *pTok = tokens[i + pConsumed];
+                        NSString *replacement = [NSString stringWithFormat:@"%@%@%%%@",
+                                                 tf_cleanup_token_leading(tok), core,
+                                                 tf_cleanup_token_trailing(pTok)];
+                        [out addObject:replacement];
+                        i += 1 + pConsumed;
+                        continue;
+                    }
                 }
             }
         }
@@ -981,6 +1013,10 @@ static NSString *tf_cleanup_format_numeric_token(NSString *token) {
     NSString *leading = nil, *core = nil, *trailing = nil;
     tf_cleanup_split_token(token, &leading, &core, &trailing);
     if (core.length == 0) return token;
+    unichar firstCore = [core characterAtIndex:0];
+    BOOL couldBeNumber = (firstCore >= '0' && firstCore <= '9') ||
+                         firstCore == '+' || firstCore == '-';
+    if (!couldBeNumber) return token;
     NSRange full = NSMakeRange(0, core.length);
     NSTextCheckingResult *match = [tf_cleanup_formattable_number_regex() firstMatchInString:core
                                                                                     options:0
@@ -1032,13 +1068,56 @@ static NSArray<NSString *> *tf_cleanup_remove_fillers(NSArray<NSString *> *token
     return [out copy];
 }
 
+typedef struct {
+    uint32_t coreId;
+    unichar terminator;
+} TFRepeatMeta;
+
+static TFRepeatMeta tf_cleanup_repeat_meta_for_token(NSString *token,
+                                                     NSMutableDictionary<NSString *, NSNumber *> *coreIds) {
+    NSString *core = nil;
+    NSString *trailing = nil;
+    tf_cleanup_split_token(token, NULL, &core, &trailing);
+    NSString *coreLower = (core ?: @"").lowercaseString;
+    uint32_t coreId = 0;
+    if (coreLower.length > 0) {
+        NSNumber *existing = coreIds[coreLower];
+        if (existing != nil) {
+            coreId = existing.unsignedIntValue;
+        } else {
+            coreId = (uint32_t)coreIds.count + 1;
+            coreIds[coreLower] = @(coreId);
+        }
+    }
+    unichar terminator = 0;
+    NSUInteger trailingLen = trailing.length;
+    for (NSUInteger i = 0; i < trailingLen; i++) {
+        unichar c = [trailing characterAtIndex:i];
+        if (c == '.' || c == '!' || c == '?') {
+            terminator = c;
+            break;
+        }
+    }
+    TFRepeatMeta meta = { coreId, terminator };
+    return meta;
+}
+
 static NSArray<NSString *> *tf_cleanup_collapse_repeats(NSArray<NSString *> *tokens) {
     NSMutableArray<NSString *> *work = [tokens mutableCopy];
+    NSUInteger n = work.count;
+    if (n < 2) return [work copy];
+
+    NSMutableDictionary<NSString *, NSNumber *> *coreIds = [NSMutableDictionary dictionary];
+    TFRepeatMeta *meta = malloc(sizeof(TFRepeatMeta) * n);
+    if (meta == NULL) return [work copy];
+    for (NSUInteger idx = 0; idx < n; idx++) {
+        meta[idx] = tf_cleanup_repeat_meta_for_token(work[idx], coreIds);
+    }
+
     NSUInteger guard = 0;
     BOOL changed = YES;
     while (changed && guard++ < 64) {
         changed = NO;
-        NSUInteger n = work.count;
         if (n < 2) break;
         for (NSInteger phraseLen = 5; phraseLen >= 1 && !changed; phraseLen--) {
             NSUInteger L = (NSUInteger)phraseLen;
@@ -1046,9 +1125,9 @@ static NSArray<NSString *> *tf_cleanup_collapse_repeats(NSArray<NSString *> *tok
             for (NSUInteger i = 0; i + 2 * L <= n; i++) {
                 BOOL match = YES;
                 for (NSUInteger k = 0; k < L; k++) {
-                    NSString *a = tf_cleanup_token_core_lower(work[i + k]);
-                    NSString *b = tf_cleanup_token_core_lower(work[i + L + k]);
-                    if (a.length == 0 || ![a isEqualToString:b]) {
+                    uint32_t a = meta[i + k].coreId;
+                    uint32_t b = meta[i + L + k].coreId;
+                    if (a == 0 || a != b) {
                         match = NO;
                         break;
                     }
@@ -1057,25 +1136,31 @@ static NSArray<NSString *> *tf_cleanup_collapse_repeats(NSArray<NSString *> *tok
 
                 BOOL sentenceGuard = NO;
                 for (NSUInteger k = 0; k < L; k++) {
-                    if (tf_cleanup_trailing_has_sentence_punctuation(work[i + k])) {
+                    if (meta[i + k].terminator != 0) {
                         sentenceGuard = YES;
                         break;
                     }
                 }
                 if (sentenceGuard) continue;
 
-                NSString *removedLast = work[i + 2 * L - 1];
-                NSString *removedTrailing = tf_cleanup_token_trailing(removedLast);
-                NSString *terminator = tf_cleanup_sentence_terminator_in_trailing(removedTrailing);
-                if (terminator != nil) {
-                    work[i + L - 1] = tf_cleanup_append_sentence_terminator(work[i + L - 1], terminator);
+                unichar terminator = meta[i + 2 * L - 1].terminator;
+                if (terminator != 0) {
+                    NSString *term = [NSString stringWithCharacters:&terminator length:1];
+                    work[i + L - 1] = tf_cleanup_append_sentence_terminator(work[i + L - 1], term);
+                    meta[i + L - 1].terminator = terminator;
+                }
+                NSUInteger remaining = n - (i + 2 * L);
+                if (remaining > 0) {
+                    memmove(&meta[i + L], &meta[i + 2 * L], remaining * sizeof(TFRepeatMeta));
                 }
                 [work removeObjectsInRange:NSMakeRange(i + L, L)];
+                n -= L;
                 changed = YES;
                 break;
             }
         }
     }
+    free(meta);
     return [work copy];
 }
 
