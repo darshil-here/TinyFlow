@@ -16,9 +16,13 @@
 
 static NSUInteger gInputPrefsChangedCalls = 0;
 static NSUInteger gPrefsDidChangeCalls = 0;
+static NSUInteger gHistoryRetentionApplyCalls = 0;
+static NSUInteger gHistoryKeepApplyCalls = 0;
 
 void tf_input_preferences_changed(void) { gInputPrefsChangedCalls++; }
 void tf_settings_preferences_did_change(void) { gPrefsDidChangeCalls++; }
+void tf_history_apply_retention(void) { gHistoryRetentionApplyCalls++; }
+void tf_history_apply_keep_recordings(void) { gHistoryKeepApplyCalls++; }
 
 @interface TestDefaults : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *store;
@@ -91,6 +95,8 @@ static void reset_env(void) {
     [[TestDefaults standardUserDefaults] reset];
     gInputPrefsChangedCalls = 0;
     gPrefsDidChangeCalls = 0;
+    gHistoryRetentionApplyCalls = 0;
+    gHistoryKeepApplyCalls = 0;
 }
 
 static void test_defaults(void) {
@@ -273,6 +279,8 @@ static void test_audio_history_cleanup_application_prefs(void) {
 
     tf_set_pref_history_retention_days(30);
     tf_set_pref_history_keep_recordings(YES);
+    check(gHistoryRetentionApplyCalls == 1 && gHistoryKeepApplyCalls == 1,
+          "History retention and keep-recordings changes must apply immediately.");
     check(tf_setting_history_retention_days() == 30 &&
           tf_setting_history_keep_recordings() == YES,
           "History preference setters must persist.");

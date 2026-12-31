@@ -222,6 +222,14 @@ void tf_model_install_language(NSString *code, void (^progress)(double), void (^
 
 void tf_model_migrate_legacy_default(void) {}
 
+int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
+                              const char *context, const float *samples,
+                              size_t sample_count, uint8_t *out, size_t capacity) {
+    (void)model_path; (void)language; (void)context; (void)samples;
+    (void)sample_count; (void)out; (void)capacity;
+    return 0;
+}
+
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) {
     return @[@{ @"uid": @"builtin", @"name": @"MacBook Microphone" }];
 }
@@ -272,6 +280,7 @@ static void test_noop_activate(id self, SEL _cmd) {
 #define NSWorkspace TestWorkspaceProxy
 #define SMAppService TestSMAppService
 #import "../native/settings_prefs.m"
+#import "../native/history.m"
 #import "../native/settings_ui.m"
 #import "../native/agents.m"
 #import "../native/settings_general.m"
@@ -301,6 +310,7 @@ static BOOL test_settings_is_visible(NSWindow *window, SEL command) {
 
 static void reset_env(void) {
     [[TestDefaults standardUserDefaults] reset];
+    tf_history_clear_all();
     gTestAXReady = NO;
     gTestAXTrusted = NO;
     gTestFnReady = NO;
@@ -647,6 +657,167 @@ static void test_dock_icon_and_pages(void) {
     check(agentEntry != nil, "Integrations context row must be searchable.");
 }
 
+static void test_history_page_ui(void) {
+    reset_env();
+    tf_show_settings();
+    TFSettingsHistoryPage *history = (TFSettingsHistoryPage *)[gSettings pageWithId:@"history"];
+    check(history != nil, "History page must be available.");
+
+    history.searchField.stringValue = @"";
+    [history searchChanged:history.searchField];
+    check([history.retentionButton.title isEqualToString:@"Retention: 7 days"] &&
+          [history.retentionButton.accessibilityLabel containsString:@"History retention options"],
+          "History toolbar must show the current retention and accessible label.");
+    check(history.retentionPopover.contentViewController != nil &&
+          history.retentionPopup.numberOfItems == 6,
+          "History Retention button must own a popover with all retention choices.");
+    NSArray<NSString *> *retentionTitles = @[@"Off", @"1 day", @"7 days", @"30 days", @"90 days", @"Forever"];
+    for (NSUInteger i = 0; i < retentionTitles.count; i++) {
+        check([[history.retentionPopup itemTitleAtIndex:i] isEqualToString:retentionTitles[i]],
+              "History retention popup must list Off/1/7/30/90/Forever.");
+    }
+    check([history.retentionPopup.titleOfSelectedItem isEqualToString:@"7 days"] &&
+          history.keepRecordingsSwitch.state == NSControlStateValueOff,
+          "History options must reflect default retention and recordings OFF.");
+    check([history.searchField.accessibilityLabel isEqualToString:@"Search history"] &&
+          [history.historyTable.accessibilityLabel isEqualToString:@"Dictation history"],
+          "History search and list must expose accessibility labels.");
+    check(history.detailTextView.selectable && !history.detailTextView.editable &&
+          [history.detailTextView.accessibilityLabel isEqualToString:@"Dictation transcript"],
+          "History detail transcript must be selectable and accessible.");
+    check(!history.emptyStateView.hidden && history.contentRow.hidden &&
+          [history.emptyStateLabel.stringValue containsString:@"No history yet"],
+          "Empty history must show the empty state and hide the list/detail.");
+    check(history.transcriptCopyButton.enabled == NO && history.deleteButton.enabled == NO &&
+          history.transcribeButton.hidden,
+          "Detail actions must be disabled with no selection.");
+
+    // Turn Keep recordings ON through the real control.
+    history.keepRecordingsSwitch.state = NSControlStateValueOn;
+    [history keepRecordingsToggled:history.keepRecordingsSwitch];
+    check(tf_setting_history_keep_recordings() == YES && !history.clearStatusLabel.hidden,
+          "Keep recordings switch must persist and show inline status.");
+
+    NSData *pcm = [NSData dataWithBytes:(float[]){ 0.1f, 0.2f, 0.3f } length:sizeof(float) * 3];
+    TFHistoryEntry *cafe = tf_history_save_dictation(@"Café dictation", @"en", @"Notes", nil, 1500, pcm);
+    TFHistoryEntry *second = tf_history_save_dictation(@"Second dictation", @"en", @"TextEdit", nil, 900, nil);
+    check(cafe != nil && second != nil, "History UI setup saves must succeed.");
+    history.selectedEntryId = nil;
+    [history refreshPage];
+    check(history.filteredEntries.count == 2 && [history.historyTable numberOfRows] == 2,
+          "History list must show saved dictations.");
+    check(history.contentRow.hidden == NO && history.emptyStateView.hidden,
+          "Nonempty history must show the list/detail and hide the empty state.");
+    check([history.selectedEntryId isEqualToString:second.entryId],
+          "History must select the newest dictation.");
+    check([history.detailTextView.string isEqualToString:@"Second dictation"],
+          "History detail must show the selected dictation's full text.");
+    check([history.detailMetaLabel.stringValue containsString:@"TextEdit"] &&
+          [history.detailSecondaryMetaLabel.stringValue containsString:@"No recording"],
+          "History detail must show app and recording metadata.");
+    check(history.transcriptCopyButton.enabled && history.deleteButton.enabled &&
+          [history.transcriptCopyButton.accessibilityLabel isEqualToString:@"Copy transcript"] &&
+          [history.deleteButton.accessibilityLabel isEqualToString:@"Delete dictation"],
+          "History detail must expose enabled Copy/Delete actions with labels.");
+    check(history.transcribeButton.hidden,
+          "Transcribe Again must be hidden for entries without a recording.");
+
+    // Case/diacritic-insensitive search and app search.
+    history.searchField.stringValue = @"cafe";
+    [history searchChanged:history.searchField];
+    check(history.filteredEntries.count == 1 &&
+          [history.detailTextView.string isEqualToString:@"Café dictation"] &&
+          history.transcribeButton.hidden == NO &&
+          [history.transcribeButton.accessibilityLabel isEqualToString:@"Transcribe again from saved recording"],
+          "History search must match diacritics and show Transcribe Again when a recording exists.");
+    history.searchField.stringValue = @"TEXTEDIT";
+    [history searchChanged:history.searchField];
+    check(history.filteredEntries.count == 1 &&
+          [history.detailTextView.string isEqualToString:@"Second dictation"],
+          "History search must match app names case-insensitively.");
+    history.searchField.stringValue = @"no-such-dictation";
+    [history searchChanged:history.searchField];
+    check(history.filteredEntries.count == 0 && history.contentRow.hidden &&
+          !history.emptyStateView.hidden &&
+          [history.emptyStateLabel.stringValue containsString:@"No dictations match"],
+          "History search with no matches must show a search empty state.");
+    history.searchField.stringValue = @"";
+    [history searchChanged:history.searchField];
+    check(history.filteredEntries.count == 2, "Clearing history search must show all entries.");
+
+    // Select the older entry with a recording and delete it.
+    [history.historyTable selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    [history tableViewSelectionDidChange:[NSNotification notificationWithName:NSTableViewSelectionDidChangeNotification
+                                                                       object:history.historyTable]];
+    check([history.selectedEntryId isEqualToString:cafe.entryId] &&
+          [history.detailTextView.string isEqualToString:@"Café dictation"],
+          "Clicking a history row must select it and update the detail pane.");
+    NSURL *cafeRecording = tf_history_recording_url(cafe);
+    check(cafeRecording != nil, "Saved recording must exist before delete.");
+    [history deleteSelected:nil];
+    [history refreshPage];
+    check(tf_history_entries().count == 1 && !history.clearStatusLabel.hidden &&
+          [history.detailStatusLabel.stringValue isEqualToString:@"Dictation deleted."],
+          "Delete must remove the selected dictation and show status.");
+    check(![[NSFileManager defaultManager] fileExistsAtPath:cafeRecording.path],
+          "Deleting a history entry must delete its recording.");
+
+    // Keep recordings OFF deletes recordings immediately and hides Transcribe Again.
+    TFHistoryEntry *withRec = tf_history_save_dictation(@"Recorded again", @"en", @"Notes", nil, 1000, pcm);
+    history.selectedEntryId = withRec.entryId;
+    [history refreshPage];
+    NSURL *recURL = tf_history_recording_url(withRec);
+    check(recURL != nil && history.transcribeButton.hidden == NO,
+          "New recorded dictation must show Transcribe Again.");
+    history.keepRecordingsSwitch.state = NSControlStateValueOff;
+    [history keepRecordingsToggled:history.keepRecordingsSwitch];
+    [history refreshPage];
+    check(tf_setting_history_keep_recordings() == NO &&
+          ![[NSFileManager defaultManager] fileExistsAtPath:recURL.path] &&
+          history.transcribeButton.hidden &&
+          [history.clearStatusLabel.stringValue containsString:@"Saved recordings were deleted"],
+          "Turning Keep recordings OFF must delete recordings and refresh detail.");
+
+    // Retention Off clears entries and disables history; changing retention refreshes.
+    [history.retentionPopup selectItemWithTitle:@"Off"];
+    [history retentionChanged:history.retentionPopup];
+    [history refreshPage];
+    check(tf_setting_history_retention_days() == 0 && tf_history_entries().count == 0 &&
+          [history.retentionButton.title isEqualToString:@"Retention: Off"] &&
+          [history.emptyStateLabel.stringValue containsString:@"History is off"] &&
+          [history.clearStatusLabel.stringValue containsString:@"History is off"],
+          "Retention Off must clear history and update the UI.");
+    [history.retentionPopup selectItemWithTitle:@"30 days"];
+    [history retentionChanged:history.retentionPopup];
+    check(tf_setting_history_retention_days() == 30 &&
+          [history.retentionButton.title isEqualToString:@"Retention: 30 days"],
+          "Changing retention must persist and update the Retention button.");
+
+    // Clear History requires confirmation and shows inline status.
+    tf_set_pref_history_keep_recordings(YES);
+    TFHistoryEntry *clearMe = tf_history_save_dictation(@"Clear me", @"en", @"Notes", nil, 1000, pcm);
+    NSURL *clearRecording = tf_history_recording_url(clearMe);
+    check(clearMe != nil && clearRecording != nil, "Clear confirmation setup must store a recording.");
+    [history refreshPage];
+    [history clearHistoryClicked:nil];
+    check(!history.confirmClearView.hidden &&
+          [history.clearStatusLabel.stringValue containsString:@"Confirm"],
+          "Clear History must ask for confirmation before deleting.");
+    check(tf_history_entries().count == 1, "First Clear click must not delete history yet.");
+    [history cancelClearClicked:nil];
+    check(history.confirmClearView.hidden &&
+          [history.clearStatusLabel.stringValue isEqualToString:@"Clear canceled."],
+          "Cancel must dismiss the Clear History confirmation.");
+    [history clearHistoryClicked:nil];
+    [history confirmClearClicked:nil];
+    check(history.confirmClearView.hidden && tf_history_entries().count == 0 &&
+          [history.clearStatusLabel.stringValue isEqualToString:@"History cleared."] &&
+          ![[NSFileManager defaultManager] fileExistsAtPath:clearRecording.path],
+          "Confirmed Clear History must delete entries, recordings, and show inline status.");
+    check(history.contentRow.hidden && !history.emptyStateView.hidden,
+          "Cleared history must return to the empty state.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -657,8 +828,18 @@ int main(void) {
         Method mActivate = class_getInstanceMethod([NSApplication class], @selector(activate));
         if (mActivate != NULL) method_setImplementation(mActivate, (IMP)test_noop_activate);
 
+        NSString *historyRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"tinyflow-settings-history-%@", [NSUUID UUID].UUIDString]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:historyRoot
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        tf_history_set_storage_directory([NSURL fileURLWithPath:historyRoot isDirectory:YES]);
         test_shell_pages_search_and_static_english();
         test_dock_icon_and_pages();
+        test_history_page_ui();
+        tf_history_set_storage_directory(nil);
+        [[NSFileManager defaultManager] removeItemAtPath:historyRoot error:nil];
         puts("Settings shell, sidebar, search, static English, dock icon, and page controls tests passed.");
     }
     return EXIT_SUCCESS;

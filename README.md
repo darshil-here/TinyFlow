@@ -41,6 +41,8 @@ Clicking the Dock icon or reopening the already-running app from Finder or Spotl
 
 **TinyFlow Settings** uses a sidebar with search (`⌘K`) and grouped cards for only the features that exist: **General**, **Audio**, **History**, **Cleanup**, **Application**, and **Integrations**. Search matches setting rows across every page; selecting a result jumps to its page and highlights the row. The interface language is fixed to **English**.
 
+**History** is local-only. Every delivered, non-practice dictation is saved to `~/Library/Application Support/TinyFlow/history.json` (atomic, schema-versioned, bounded to 200 entries) unless retention is **Off**. Practice transcripts are never saved. Open **Settings → History** to search transcripts and app names (case- and diacritic-insensitive), select a dictation to view its full text and metadata, **Copy** it, **Delete** it, or **Transcribe Again** from its saved recording using the current language/model. The toolbar **Retention** button opens options for **Retention** (**Off**, **1 day**, **7 days** default, **30 days**, **90 days**, or **Forever**), **Keep recordings** (off by default; stores raw 16 kHz mono Float32 audio locally in `Recordings/` for new dictations only), and **Clear History** with confirmation. Expired entries and their recordings are pruned on launch, on save, and immediately when retention changes; choosing **Off** or **Clear History** deletes all saved transcripts and recordings, and turning **Keep recordings** off deletes stored recordings immediately. Nothing in History is uploaded or sent over the network.
+
 ## Use it
 
 - **Hold Right Option (`⌥`) alone**, speak, and release to transcribe. Pressing another key or modifier while holding it cancels the capture without transcribing.

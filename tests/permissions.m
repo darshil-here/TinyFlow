@@ -256,6 +256,14 @@ void tf_model_migrate_legacy_default(void) {
     gMigrateCalls++;
 }
 
+int32_t tf_asr_transcribe_pcm(const char *model_path, const char *language,
+                              const char *context, const float *samples,
+                              size_t sample_count, uint8_t *out, size_t capacity) {
+    (void)model_path; (void)language; (void)context; (void)samples;
+    (void)sample_count; (void)out; (void)capacity;
+    return 0;
+}
+
 /* Contract stubs satisfied here instead of linking native/macos.m. */
 NSArray<NSDictionary<NSString *, NSString *> *> *tf_microphone_options(void) { return @[]; }
 NSString *tf_bundle_version_label(void) { return @"0.2.0 (2)"; }
@@ -308,6 +316,7 @@ static void test_noop_activate(id self, SEL _cmd) {
 #define NSWorkspace TestWorkspaceProxy
 #define SMAppService TestSMAppService
 #import "../native/settings_prefs.m"
+#import "../native/history.m"
 #import "../native/settings_ui.m"
 #import "../native/agents.m"
 #import "../native/settings_general.m"
@@ -1555,6 +1564,14 @@ int main(void) {
         Method mActivate = class_getInstanceMethod([NSApplication class], @selector(activate));
         if (mActivate != NULL) method_setImplementation(mActivate, (IMP)test_noop_activate);
 
+        NSString *historyRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"tinyflow-permissions-history-%@", [NSUUID UUID].UUIDString]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:historyRoot
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        tf_history_set_storage_directory([NSURL fileURLWithPath:historyRoot isDirectory:YES]);
+
         test_defaults_independent_of_readiness();
         test_explicit_saved_off_preserved();
         test_guided_setup_and_reentry();
@@ -1567,6 +1584,8 @@ int main(void) {
         test_launch_at_login_and_duplicate_warning();
         test_sound_effects_setting_ui();
 
+        tf_history_set_storage_directory(nil);
+        [[NSFileManager defaultManager] removeItemAtPath:historyRoot error:nil];
         puts("Permissions, guided setup, isolated practice, language picker, and Settings redesign tests passed.");
     }
     return EXIT_SUCCESS;

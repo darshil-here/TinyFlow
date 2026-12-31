@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "tinyflow-ui.h"
+#include "tinyflow-history.h"
 #include "../native/paste.h"
 
 /*
@@ -38,6 +39,10 @@ static NSUInteger gTestAXTrustedPromptCalls = 0;
 static BOOL gTestSecureEventInput = NO;
 
 static BOOL gTestAutoPastePref = YES;
+static BOOL gTestHistoryKeepRecordings = NO;
+static NSInteger gTestHistoryRetentionDays = 7;
+static NSUInteger gTestHistoryApplyRetentionCalls = 0;
+static NSMutableArray<NSDictionary<NSString *, id> *> *gTestHistorySaves = nil;
 static uint32_t gTestDictationKey = TF_DICTATION_KEY_RIGHT_OPTION;
 static BOOL gTestDoubleTapEnabled = YES;
 static TinyFlowToggleShortcut gTestToggleShortcut = { -1, 0 };
@@ -319,6 +324,26 @@ BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return NO; }
+BOOL tf_setting_history_keep_recordings(void) { return gTestHistoryKeepRecordings; }
+NSInteger tf_setting_history_retention_days(void) { return gTestHistoryRetentionDays; }
+void tf_history_apply_retention(void) { gTestHistoryApplyRetentionCalls++; }
+TFHistoryEntry * _Nullable tf_history_save_dictation(NSString *text,
+                                                     NSString *language,
+                                                     NSString * _Nullable appName,
+                                                     NSString * _Nullable bundleIdentifier,
+                                                     NSInteger durationMs,
+                                                     NSData * _Nullable pcmData) {
+    if (gTestHistorySaves == nil) gTestHistorySaves = [NSMutableArray array];
+    NSMutableDictionary<NSString *, id> *record = [NSMutableDictionary dictionary];
+    record[@"text"] = text ?: @"";
+    record[@"language"] = language ?: @"";
+    record[@"durationMs"] = @(durationMs);
+    if (appName != nil) record[@"appName"] = appName;
+    if (bundleIdentifier != nil) record[@"bundleIdentifier"] = bundleIdentifier;
+    if (pcmData != nil) record[@"pcm"] = pcmData;
+    [gTestHistorySaves addObject:record];
+    return nil;
+}
 void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}
@@ -554,6 +579,10 @@ static void reset_env(void) {
         gTestPasteboard.accessBehavior = NSPasteboardAccessBehaviorAlwaysAllow;
     }
 
+    gTestHistoryKeepRecordings = NO;
+    gTestHistoryRetentionDays = 7;
+    gTestHistoryApplyRetentionCalls = 0;
+    gTestHistorySaves = [NSMutableArray array];
     gTestFrontApp = make_app(99999, @"TextEdit");
     gReadyDelivery = nil;
     gLastTranscript = nil;
@@ -1332,6 +1361,56 @@ static void test_reopen_and_duplicate_instances(void) {
           "Duplicate instance detection must exclude the current process, not a fixed pid.");
 }
 
+static void test_history_delivery_and_termination_hooks(void) {
+    reset_env();
+    gTestAutoPastePref = NO;
+    gTestHistoryKeepRecordings = YES;
+    gTestHistoryRetentionDays = 7;
+    TestRunningApp *target = make_app(2001, @"TextEdit");
+    target.bundleIdentifier = @"com.apple.TextEdit";
+    seed_delivery(target, NULL, @"History copy fallback");
+    TFCaptureContext *ctx = gReadyDelivery;
+    ctx.durationMs = 1500;
+    NSData *pcm = [NSData dataWithBytes:(float[]){ 0.1f, 0.2f, 0.3f } length:sizeof(float) * 3];
+    ctx.recordedPCM = pcm;
+    tf_deliver_transcript();
+    check(gLastDeliveryCopyFallback, "Copy-fallback delivery setup must use clipboard fallback.");
+    check(gTestHistorySaves.count == 1,
+          "Copy-fallback delivery must save a local history entry.");
+    NSDictionary<NSString *, id> *save = gTestHistorySaves.firstObject;
+    check([save[@"text"] isEqualToString:@"History copy fallback"] &&
+          [save[@"language"] isEqualToString:@"en"] &&
+          [save[@"appName"] isEqualToString:@"TextEdit"] &&
+          [save[@"bundleIdentifier"] isEqualToString:@"com.apple.TextEdit"] &&
+          [save[@"durationMs"] integerValue] == 1500,
+          "History save must include transcript, language, app metadata, and duration.");
+    check([save[@"pcm"] isEqualToData:pcm],
+          "Delivered dictation with keep recordings ON must save captured PCM.");
+
+    reset_env();
+    TFCaptureContext *practice = [[TFCaptureContext alloc] init];
+    practice.language = @"en";
+    practice.pendingTranscript = @"Practice transcript";
+    practice.recordedPCM = pcm;
+    __block NSString *practiceReceived = nil;
+    practice.practiceReceiver = ^(NSString *transcript) {
+        practiceReceived = transcript;
+    };
+    gReadyDelivery = practice;
+    tf_deliver_transcript();
+    check([practiceReceived isEqualToString:@"Practice transcript"] &&
+          gTestHistorySaves.count == 0,
+          "Practice transcripts must not be saved to history.");
+
+    reset_env();
+    TFAppDelegate *delegate = [TFAppDelegate new];
+    gTestHistoryApplyRetentionCalls = 0;
+    [delegate applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                       object:nil]];
+    check(gTestHistoryApplyRetentionCalls == 1,
+          "App termination must apply history retention cleanup.");
+}
+
 int main(void) {
     @autoreleasepool {
         test_permission_readiness_and_prompts();
@@ -1344,6 +1423,7 @@ int main(void) {
         test_menu_prompts_version_and_diagnostics();
         test_reopen_and_duplicate_instances();
         test_capture_start_failure_does_not_preload();
+        test_history_delivery_and_termination_hooks();
         puts("Permissions readiness, same-focus paste dispatch, and configurable shortcut tests passed.");
     }
     return EXIT_SUCCESS;

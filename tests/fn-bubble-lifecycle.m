@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "tinyflow-ui.h"
+#include "tinyflow-history.h"
 #include "../native/paste.h"
 
 /*
@@ -52,6 +53,10 @@ static BOOL gTestSoundEffects = NO;
 static NSUInteger gTestSoundPlayCalls = 0;
 static NSUInteger gTestSoundStopCalls = 0;
 static NSString *gTestLastSoundName = nil;
+static BOOL gTestHistoryKeepRecordings = NO;
+static NSInteger gTestHistoryRetentionDays = 7;
+static NSUInteger gTestHistoryApplyRetentionCalls = 0;
+static NSMutableArray<NSDictionary<NSString *, id> *> *gTestHistorySaves = nil;
 
 static int gTestStreamDummy = 1;
 static NSUInteger gTestStreamStartCalls = 0;
@@ -312,6 +317,26 @@ BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return gTestSoundEffects; }
+BOOL tf_setting_history_keep_recordings(void) { return gTestHistoryKeepRecordings; }
+NSInteger tf_setting_history_retention_days(void) { return gTestHistoryRetentionDays; }
+void tf_history_apply_retention(void) { gTestHistoryApplyRetentionCalls++; }
+TFHistoryEntry * _Nullable tf_history_save_dictation(NSString *text,
+                                                     NSString *language,
+                                                     NSString * _Nullable appName,
+                                                     NSString * _Nullable bundleIdentifier,
+                                                     NSInteger durationMs,
+                                                     NSData * _Nullable pcmData) {
+    if (gTestHistorySaves == nil) gTestHistorySaves = [NSMutableArray array];
+    NSMutableDictionary<NSString *, id> *record = [NSMutableDictionary dictionary];
+    record[@"text"] = text ?: @"";
+    record[@"language"] = language ?: @"";
+    record[@"durationMs"] = @(durationMs);
+    if (appName != nil) record[@"appName"] = appName;
+    if (bundleIdentifier != nil) record[@"bundleIdentifier"] = bundleIdentifier;
+    if (pcmData != nil) record[@"pcm"] = pcmData;
+    [gTestHistorySaves addObject:record];
+    return nil;
+}
 void tf_show_settings(void) {}
 void tf_show_setup(void) { gShowSetupCalls++; }
 void tf_show_setup_if_needed(void) {}
@@ -526,6 +551,10 @@ static void reset_state(void) {
     gLastTranscript = nil;
     gLastOutcomeDetail = nil;
     gLastDeliveryCopyFallback = NO;
+    gTestHistoryKeepRecordings = NO;
+    gTestHistoryRetentionDays = 7;
+    gTestHistoryApplyRetentionCalls = 0;
+    gTestHistorySaves = [NSMutableArray array];
     tf_cancel_pending_paste_restore();
     gTestMicStatus = AVAuthorizationStatusAuthorized;
     gTestStartShouldSucceed = YES;
@@ -1219,6 +1248,82 @@ static void test_live_preview_finish_cleanup_and_final_pcm(void) {
           "Late chunks after stop must be ignored.");
 }
 
+static void test_history_delivery_hooks(void) {
+    reset_state();
+    gTestPcmTranscript = @"History hook transcript";
+    gTestAutoPastePref = NO;
+    gTestHistoryKeepRecordings = YES;
+    gTestHistoryRetentionDays = 7;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "History hook setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE; }),
+          "History hook stop must deliver transcript.");
+    check(gTestHistorySaves.count == 1,
+          "Delivered non-practice dictation must save a history entry.");
+    NSDictionary<NSString *, id> *save = gTestHistorySaves.firstObject;
+    check([save[@"text"] isEqualToString:@"History hook transcript"] &&
+          [save[@"language"] isEqualToString:@"en"] &&
+          [save[@"durationMs"] integerValue] == 100,
+          "History save must include transcript, language, and duration.");
+    check([save[@"pcm"] length] == gTestStopSampleCount * sizeof(float),
+          "Keep recordings ON must pass captured PCM to history save.");
+
+    reset_state();
+    gTestPcmTranscript = @"No recording transcript";
+    gTestAutoPastePref = NO;
+    gTestHistoryKeepRecordings = NO;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Keep recordings OFF setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE; }),
+          "Keep recordings OFF stop must deliver transcript.");
+    check(gTestHistorySaves.count == 1 && gTestHistorySaves.firstObject[@"pcm"] == nil,
+          "Keep recordings OFF must not pass PCM to history save.");
+
+    reset_state();
+    gTestPcmTranscript = @"Retention off transcript";
+    gTestAutoPastePref = NO;
+    gTestHistoryKeepRecordings = YES;
+    gTestHistoryRetentionDays = 0;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Retention Off setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(2.0, ^BOOL { return gState == TF_DONE; }),
+          "Retention Off stop must deliver transcript.");
+    check(gTestHistorySaves.count == 1 && gTestHistorySaves.firstObject[@"pcm"] == nil,
+          "Retention Off must not retain captured PCM for history.");
+
+    reset_state();
+    TFCaptureContext *practiceCtx = [[TFCaptureContext alloc] init];
+    practiceCtx.language = @"en";
+    practiceCtx.pendingTranscript = @"Practice transcript";
+    practiceCtx.recordedPCM = [NSData dataWithBytes:"x" length:4];
+    __block NSString *practiceReceived = nil;
+    practiceCtx.practiceReceiver = ^(NSString *transcript) {
+        practiceReceived = transcript;
+    };
+    gReadyDelivery = practiceCtx;
+    tf_deliver_transcript();
+    check([practiceReceived isEqualToString:@"Practice transcript"] && gTestHistorySaves.count == 0,
+          "Practice transcripts must never be saved to history.");
+
+    reset_state();
+    gTestPcmTranscript = @"Cancelled transcript";
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Cancel setup must reach recording.");
+    tf_fn_action_callback(TF_FN_ACTION_CANCEL);
+    check(wait_until(1.0, ^BOOL { return gState == TF_READY; }),
+          "Cancel must return to Ready.");
+    pump(0.05);
+    check(gTestHistorySaves.count == 0,
+          "Cancelled dictation must not save history.");
+}
+
 int main(void) {
     @autoreleasepool {
         gTestModelPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1237,6 +1342,7 @@ int main(void) {
         test_live_preview_chunk_forwarding_and_throttle();
         test_live_preview_generation_guard();
         test_live_preview_finish_cleanup_and_final_pcm();
+        test_history_delivery_hooks();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
     }
     return EXIT_SUCCESS;

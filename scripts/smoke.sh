@@ -386,6 +386,14 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -o "$tmp/settings-prefs"
 "$tmp/settings-prefs"
 
+echo "Running local dictation history store, retention, recordings, search, and re-transcription test..."
+xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
+    -I "$root/include" -I "$root/native" \
+    "$root/tests/history.m" "$root/native/history.m" "$root/native/shortcuts.m" \
+    -framework AppKit -framework Foundation -framework Carbon \
+    -o "$tmp/history"
+"$tmp/history"
+
 echo "Running settings shell, search, static English, dock icon, and page controls test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" "$root/tests/settings-shell.m" "$root/native/shortcuts.m" \
