@@ -382,6 +382,15 @@ static void test_audio_history_cleanup_application_prefs(void) {
           "Changing Show Dock icon back ON must post another notification.");
     [[NSNotificationCenter defaultCenter] removeObserver:observer];
 
+    check([tf_sound_style_display_name(TFSoundStyleClassicKeys) isEqualToString:@"Classic keys"] &&
+          [tf_sound_style_display_name(TFSoundStyleSoft) isEqualToString:@"Soft"],
+          "Sound style display names must be user-facing.");
+    check([tf_sound_summary_text(NO, TFSoundStyleClassicKeys, 0.5) isEqualToString:@"Off"] &&
+          [tf_sound_summary_text(YES, TFSoundStyleClassicKeys, 0.5) isEqualToString:@"On · Classic keys · 50%"] &&
+          [tf_sound_summary_text(YES, TFSoundStyleSoft, 0.75) isEqualToString:@"On · Soft · 75%"] &&
+          [tf_sound_summary_text(YES, TFSoundStyleSoft, 1.0) isEqualToString:@"On · Soft · 100%"],
+          "Sound summary text must reflect enabled state, style, and rounded volume.");
+
     tf_set_pref_sound_style(TFSoundStyleSoft);
     tf_set_pref_sound_volume(0.25);
     check(tf_setting_sound_style() == TFSoundStyleSoft &&

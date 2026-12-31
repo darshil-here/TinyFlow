@@ -53,9 +53,12 @@ static NSString *gTestPreloadPath = nil;
 static dispatch_semaphore_t gTestPreloadGate = nil;
 static BOOL gTestSoundEffects = NO;
 static BOOL gTestCleanupEnabled = YES;
+static TFSoundStyle gTestSoundStyle = TFSoundStyleClassicKeys;
+static double gTestSoundVolume = 0.5;
 static NSUInteger gTestSoundPlayCalls = 0;
 static NSUInteger gTestSoundStopCalls = 0;
 static NSString *gTestLastSoundName = nil;
+static float gTestLastSoundVolume = -1.0f;
 
 static int gTestStreamDummy = 1;
 static NSUInteger gTestStreamStartCalls = 0;
@@ -325,6 +328,8 @@ TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShor
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return gTestSoundEffects; }
 BOOL tf_setting_cleanup_enabled(void) { return gTestCleanupEnabled; }
+TFSoundStyle tf_setting_sound_style(void) { return gTestSoundStyle; }
+double tf_setting_sound_volume(void) { return gTestSoundVolume; }
 void tf_show_settings(void) {}
 void tf_show_setup(void) { gShowSetupCalls++; }
 void tf_show_setup_if_needed(void) {}
@@ -457,6 +462,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 @interface TestBubbleSound : NSObject {
     NSString *_mockName;
 }
+@property (nonatomic, assign) float volume;
 + (nullable instancetype)soundNamed:(NSString *)name;
 - (BOOL)play;
 - (void)stop;
@@ -471,6 +477,7 @@ static OSStatus test_unregister_event_hotkey(EventHotKeyRef ref) {
 - (BOOL)play {
     gTestSoundPlayCalls++;
     gTestLastSoundName = [_mockName copy];
+    gTestLastSoundVolume = self.volume;
     return YES;
 }
 - (void)stop {
@@ -600,9 +607,12 @@ static void reset_state(void) {
     gTestEndedHandler = nil;
     gTestSoundEffects = NO;
     gTestCleanupEnabled = YES;
+    gTestSoundStyle = TFSoundStyleClassicKeys;
+    gTestSoundVolume = 0.5;
     gTestSoundPlayCalls = 0;
     gTestSoundStopCalls = 0;
     gTestLastSoundName = nil;
+    gTestLastSoundVolume = -1.0f;
     gTestStreamStartCalls = 0;
     gTestStreamPushCalls = 0;
     gTestStreamPushFrames = 0;
@@ -1026,12 +1036,21 @@ static void test_sound_feedback_cues_and_dedupe(void) {
     check(tf_sound_cue_for_transition(TF_READY, TF_READY) == TFSoundCueNone &&
           tf_sound_cue_for_transition(TF_MICROPHONE_ERROR, TF_MICROPHONE_ERROR) == TFSoundCueNone,
           "Duplicate same-status transitions must not replay a cue.");
-    check([tf_sound_name_for_cue(TFSoundCueStart) isEqualToString:@"Tink"] &&
-          [tf_sound_name_for_cue(TFSoundCueStop) isEqualToString:@"Pop"] &&
-          [tf_sound_name_for_cue(TFSoundCueCancel) isEqualToString:@"Bottle"] &&
-          [tf_sound_name_for_cue(TFSoundCueError) isEqualToString:@"Basso"] &&
-          tf_sound_name_for_cue(TFSoundCueNone) == nil,
-          "Cue names must map deterministically to subtle system sounds.");
+    check([tf_sound_name_for_cue(TFSoundCueStart, TFSoundStyleClassicKeys) isEqualToString:@"Tink"] &&
+          [tf_sound_name_for_cue(TFSoundCueStop, TFSoundStyleClassicKeys) isEqualToString:@"Pop"] &&
+          [tf_sound_name_for_cue(TFSoundCueCancel, TFSoundStyleClassicKeys) isEqualToString:@"Bottle"] &&
+          [tf_sound_name_for_cue(TFSoundCueError, TFSoundStyleClassicKeys) isEqualToString:@"Basso"] &&
+          tf_sound_name_for_cue(TFSoundCueNone, TFSoundStyleClassicKeys) == nil,
+          "Classic keys cue names must map deterministically to subtle system sounds.");
+    check([tf_sound_name_for_cue(TFSoundCueStart, TFSoundStyleSoft) isEqualToString:@"Purr"] &&
+          [tf_sound_name_for_cue(TFSoundCueStop, TFSoundStyleSoft) isEqualToString:@"Glass"] &&
+          [tf_sound_name_for_cue(TFSoundCueCancel, TFSoundStyleSoft) isEqualToString:@"Ping"] &&
+          [tf_sound_name_for_cue(TFSoundCueError, TFSoundStyleSoft) isEqualToString:@"Sosumi"] &&
+          tf_sound_name_for_cue(TFSoundCueNone, TFSoundStyleSoft) == nil,
+          "Soft style cue names must map deterministically to distinct system sounds.");
+    check(![[tf_sound_name_for_cue(TFSoundCueStart, TFSoundStyleClassicKeys) lowercaseString]
+            isEqualToString:[tf_sound_name_for_cue(TFSoundCueStart, TFSoundStyleSoft) lowercaseString]],
+          "Soft style must use different sounds from Classic keys.");
 
     /* Default OFF: no sounds during a normal dictation cycle. */
     reset_state();
@@ -1051,8 +1070,9 @@ static void test_sound_feedback_cues_and_dedupe(void) {
     tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
     check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
           "Sound-enabled setup must reach recording.");
-    check(gTestSoundPlayCalls == 1 && [gTestLastSoundName isEqualToString:@"Tink"],
-          "Starting dictation must play the start cue once.");
+    check(gTestSoundPlayCalls == 1 && [gTestLastSoundName isEqualToString:@"Tink"] &&
+          fabsf(gTestLastSoundVolume - 0.5f) < 0.0001f,
+          "Starting dictation must play the start cue once at the default 50% volume.");
     tf_show_status(TF_RECORDING);
     tf_refresh_menu();
     tf_refresh_menu();
@@ -1061,8 +1081,9 @@ static void test_sound_feedback_cues_and_dedupe(void) {
     tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
     check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
           "Sound-enabled setup must reach transcribing.");
-    check(gTestSoundPlayCalls == 2 && [gTestLastSoundName isEqualToString:@"Pop"],
-          "Stopping to transcribe must play the stop/finish cue once.");
+    check(gTestSoundPlayCalls == 2 && [gTestLastSoundName isEqualToString:@"Pop"] &&
+          fabsf(gTestLastSoundVolume - 0.5f) < 0.0001f,
+          "Stopping to transcribe must play the stop/finish cue once at 50% volume.");
     TFCaptureContext *ctx = [[TFCaptureContext alloc] init];
     ctx.language = @"en";
     ctx.pendingTranscript = @"Sound test";
@@ -1094,6 +1115,24 @@ static void test_sound_feedback_cues_and_dedupe(void) {
     tf_refresh_menu();
     check(gTestSoundPlayCalls == 2,
           "Duplicate error status refreshes must not replay the error sound.");
+
+    /* Soft style and custom volume apply immediately. */
+    reset_state();
+    gTestSoundEffects = YES;
+    gTestSoundStyle = TFSoundStyleSoft;
+    gTestSoundVolume = 0.25;
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
+    check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING; }),
+          "Soft style setup must reach recording.");
+    check(gTestSoundPlayCalls == 1 && [gTestLastSoundName isEqualToString:@"Purr"] &&
+          fabsf(gTestLastSoundVolume - 0.25f) < 0.0001f,
+          "Soft style start cue must use the Soft sound and apply the configured volume.");
+    tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
+    check(wait_until(1.0, ^BOOL { return gState == TF_TRANSCRIBING; }),
+          "Soft style setup must reach transcribing.");
+    check(gTestSoundPlayCalls == 2 && [gTestLastSoundName isEqualToString:@"Glass"] &&
+          fabsf(gTestLastSoundVolume - 0.25f) < 0.0001f,
+          "Soft style stop cue must use the Soft sound and apply the configured volume.");
 
     /* Non-dictation refreshes never play sounds. */
     reset_state();

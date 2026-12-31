@@ -2207,7 +2207,17 @@ static TFSoundCue tf_sound_cue_for_transition(uint32_t previous_status, uint32_t
     return TFSoundCueNone;
 }
 
-static NSString * _Nullable tf_sound_name_for_cue(TFSoundCue cue) {
+static NSString * _Nullable tf_sound_name_for_cue(TFSoundCue cue, TFSoundStyle style) {
+    if (style == TFSoundStyleSoft) {
+        switch (cue) {
+            case TFSoundCueStart:  return @"Purr";
+            case TFSoundCueStop:   return @"Glass";
+            case TFSoundCueCancel: return @"Ping";
+            case TFSoundCueError:  return @"Sosumi";
+            case TFSoundCueNone:
+            default:               return nil;
+        }
+    }
     switch (cue) {
         case TFSoundCueStart:  return @"Tink";
         case TFSoundCueStop:   return @"Pop";
@@ -2225,7 +2235,7 @@ static void tf_play_sound_cue(TFSoundCue cue) {
     if (!tf_setting_sound_effects()) {
         return;
     }
-    NSString *name = tf_sound_name_for_cue(cue);
+    NSString *name = tf_sound_name_for_cue(cue, tf_setting_sound_style());
     if (name == nil) {
         return;
     }
@@ -2233,6 +2243,7 @@ static void tf_play_sound_cue(TFSoundCue cue) {
     if (sound == nil) {
         return;
     }
+    sound.volume = (float)tf_setting_sound_volume();
     [sound stop];
     [sound play];
 }

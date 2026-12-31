@@ -332,6 +332,8 @@ TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShor
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
 BOOL tf_setting_sound_effects(void) { return NO; }
 BOOL tf_setting_cleanup_enabled(void) { return gTestCleanupEnabled; }
+TFSoundStyle tf_setting_sound_style(void) { return TFSoundStyleClassicKeys; }
+double tf_setting_sound_volume(void) { return 0.5; }
 void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}

@@ -48,6 +48,7 @@ static BOOL gTestLaunchAtLoginRegisterResult = YES;
 static BOOL gTestLaunchAtLoginUnregisterResult = YES;
 static NSUInteger gTestLaunchAtLoginRegisterCalls = 0;
 static NSUInteger gTestLaunchAtLoginUnregisterCalls = 0;
+static NSString *gTestLastOpenedURL = nil;
 
 @interface TestDefaults : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *store;
@@ -176,7 +177,10 @@ static TestDefaults *gTestDefaults = nil;
     if (proxy == nil) proxy = [TestWorkspaceProxy new];
     return proxy;
 }
-- (BOOL)openURL:(NSURL *)url { (void)url; return YES; }
+- (BOOL)openURL:(NSURL *)url {
+    gTestLastOpenedURL = url.absoluteString;
+    return YES;
+}
 - (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)fileURLs { (void)fileURLs; }
 - (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier {
     (void)bundleIdentifier;
@@ -278,6 +282,7 @@ static void test_noop_activate(id self, SEL _cmd) {
 #import "../native/settings_audio.m"
 #import "../native/settings_history.m"
 #import "../native/settings_cleanup.m"
+#import "../native/updates.m"
 #import "../native/settings_application.m"
 #import "../native/settings_integrations.m"
 #import "../native/settings.m"
@@ -328,6 +333,7 @@ static void reset_env(void) {
     gTestLaunchAtLoginUnregisterResult = YES;
     gTestLaunchAtLoginRegisterCalls = 0;
     gTestLaunchAtLoginUnregisterCalls = 0;
+    gTestLastOpenedURL = nil;
     [TestSMAppService mainAppService].status = SMAppServiceStatusNotRegistered;
     gLanguageCandidate = nil;
     gLanguageDownloading = NO;
@@ -761,9 +767,61 @@ static void test_dock_icon_and_pages(void) {
           [app.interfaceLanguageValueLabel.stringValue isEqualToString:@"English"] &&
           [app.updateChannelPopup.titleOfSelectedItem isEqualToString:@"Stable"],
           "Application page must reflect startup, sound, English-only language, and Stable defaults.");
+    check(app.soundStylePopup != nil &&
+          [app.soundStylePopup.titleOfSelectedItem isEqualToString:@"Classic keys"] &&
+          app.soundStylePopup.numberOfItems == 2 &&
+          app.soundVolumeSlider != nil &&
+          app.soundVolumeSlider.minValue == 0.0 &&
+          app.soundVolumeSlider.maxValue == 100.0 &&
+          app.soundVolumeSlider.doubleValue == 50.0 &&
+          [app.soundVolumeValueLabel.stringValue isEqualToString:@"50%"] &&
+          [app.soundSummaryButton.title isEqualToString:@"Off"],
+          "Application Sounds summary and popover controls must reflect defaults.");
+    check(app.soundPopover != nil && app.soundPopover.contentViewController != nil &&
+          [[app.soundEffectsSwitch accessibilityLabel] isEqualToString:@"Sound effects"] &&
+          [[app.soundStylePopup accessibilityLabel] isEqualToString:@"Sound style"] &&
+          [[app.soundVolumeSlider accessibilityLabel] isEqualToString:@"Sound volume"] &&
+          [[app.soundVolumeValueLabel accessibilityLabel] isEqualToString:@"Sound volume value"] &&
+          [app.soundSummaryButton.accessibilityLabel containsString:@"Sounds"] &&
+          app.soundEffectsSwitch.toolTip.length > 0 &&
+          app.soundSummaryButton.toolTip.length > 0,
+          "Sound popover controls must expose accessibility labels and tooltips.");
+
     app.soundEffectsSwitch.state = NSControlStateValueOn;
     [app soundEffectsToggled:app.soundEffectsSwitch];
-    check(tf_setting_sound_effects() == YES, "Application Sounds switch must persist.");
+    check(tf_setting_sound_effects() == YES &&
+          [app.soundSummaryButton.title isEqualToString:@"On · Classic keys · 50%"] &&
+          [app.soundSummaryButton.accessibilityLabel containsString:@"On · Classic keys · 50%"],
+          "Application Sounds switch must persist and update the summary.");
+    [app.soundStylePopup selectItemWithTitle:@"Soft"];
+    [app soundStyleChanged:app.soundStylePopup];
+    check(tf_setting_sound_style() == TFSoundStyleSoft &&
+          [app.soundSummaryButton.title isEqualToString:@"On · Soft · 50%"],
+          "Application sound style popup must persist and update the summary.");
+    app.soundVolumeSlider.doubleValue = 75.0;
+    [app soundVolumeChanged:app.soundVolumeSlider];
+    check(fabs(tf_setting_sound_volume() - 0.75) < 0.0001 &&
+          [app.soundVolumeValueLabel.stringValue isEqualToString:@"75%"] &&
+          [app.soundSummaryButton.title isEqualToString:@"On · Soft · 75%"],
+          "Application volume slider must persist and update the live value and summary.");
+    app.soundEffectsSwitch.state = NSControlStateValueOff;
+    [app soundEffectsToggled:app.soundEffectsSwitch];
+    check(tf_setting_sound_effects() == NO &&
+          [app.soundSummaryButton.title isEqualToString:@"Off"] &&
+          tf_setting_sound_style() == TFSoundStyleSoft &&
+          fabs(tf_setting_sound_volume() - 0.75) < 0.0001,
+          "Turning Sounds off must show Off while keeping style and volume preferences.");
+
+    tf_set_pref_sound_effects(YES);
+    tf_set_pref_sound_style(TFSoundStyleClassicKeys);
+    tf_set_pref_sound_volume(0.5);
+    [app refreshPage];
+    check(app.soundEffectsSwitch.state == NSControlStateValueOn &&
+          [app.soundStylePopup.titleOfSelectedItem isEqualToString:@"Classic keys"] &&
+          app.soundVolumeSlider.doubleValue == 50.0 &&
+          [app.soundVolumeValueLabel.stringValue isEqualToString:@"50%"] &&
+          [app.soundSummaryButton.title isEqualToString:@"On · Classic keys · 50%"],
+          "Refreshing the Application page must sync sound controls and summary from preferences.");
     [app.updateChannelPopup selectItemWithTitle:@"Beta"];
     [app updateChannelChanged:app.updateChannelPopup];
     check(tf_setting_update_channel() == TFUpdateChannelBeta,
@@ -780,6 +838,115 @@ static void test_dock_icon_and_pages(void) {
     check(agentEntry != nil, "Integrations context row must be searchable.");
 }
 
+static void test_update_check_ui(void) {
+    reset_env();
+    tf_show_settings();
+    TFSettingsApplicationPage *app = (TFSettingsApplicationPage *)[gSettings pageWithId:@"application"];
+    check(app.checkForUpdatesButton != nil &&
+          [app.checkForUpdatesButton.title isEqualToString:@"Check for Updates…"] &&
+          app.checkForUpdatesButton.enabled &&
+          [[app.checkForUpdatesButton accessibilityLabel] isEqualToString:@"Check for Updates"],
+          "Application page must expose a manual Check for Updates button.");
+    check([app.updateStatusLabel.stringValue isEqualToString:@"Not checked yet."] &&
+          app.updateReleaseButton.hidden &&
+          [[app.updateStatusLabel accessibilityLabel] isEqualToString:@"Update check result"],
+          "Update result must start idle with the release button hidden.");
+    TFSettingSearchEntry *checkEntry = find_entry(gSettings.registry, @"application", @"Check for Updates");
+    check(checkEntry != nil, "Check for Updates row must be searchable.");
+
+    __block NSUInteger checkerCalls = 0;
+    __block NSString *capturedVersion = nil;
+    __block TFUpdateChannel capturedChannel = TFUpdateChannelStable;
+    __block TFUpdateCheckCompletion capturedCompletion = nil;
+    app.updateChecker = ^(NSString *currentVersion, TFUpdateChannel channel, TFUpdateCheckCompletion completion) {
+        checkerCalls++;
+        capturedVersion = [currentVersion copy];
+        capturedChannel = channel;
+        capturedCompletion = [completion copy];
+    };
+
+    [app checkForUpdates:app.checkForUpdatesButton];
+    check(checkerCalls == 1 && capturedCompletion != nil &&
+          capturedVersion.length > 0 && capturedChannel == TFUpdateChannelStable &&
+          app.updateCheckInProgress &&
+          !app.checkForUpdatesButton.enabled &&
+          [app.checkForUpdatesButton.title isEqualToString:@"Checking…"] &&
+          [app.updateStatusLabel.stringValue isEqualToString:@"Checking for updates…"] &&
+          app.updateReleaseButton.hidden,
+          "Checking for updates must show progress and pass the Stable channel.");
+    [app checkForUpdates:app.checkForUpdatesButton];
+    check(checkerCalls == 1, "Repeated clicks while checking must be ignored.");
+
+    NSString *updateJSON = @"[{\"tag_name\":\"v9.9.9\",\"name\":\"TinyFlow 9.9.9\",\"html_url\":\"https://github.com/darshil-here/TinyFlow/releases/tag/v9.9.9\",\"prerelease\":false,\"draft\":false}]";
+    TFUpdateCheckResult *available = tf_update_evaluate([updateJSON dataUsingEncoding:NSUTF8StringEncoding],
+                                                        capturedVersion,
+                                                        capturedChannel,
+                                                        nil);
+    check(available.status == TFUpdateCheckStatusUpdateAvailable,
+          "Mock update feed must report an available update.");
+    capturedCompletion(available);
+    check(!app.updateCheckInProgress &&
+          app.checkForUpdatesButton.enabled &&
+          [app.checkForUpdatesButton.title isEqualToString:@"Check for Updates…"] &&
+          [app.updateStatusLabel.stringValue containsString:@"Update available"] &&
+          [app.updateStatusLabel.stringValue containsString:@"v9.9.9"] &&
+          !app.updateReleaseButton.hidden &&
+          app.pendingReleaseURL != nil &&
+          [app.pendingReleaseURL.absoluteString isEqualToString:@"https://github.com/darshil-here/TinyFlow/releases/tag/v9.9.9"],
+          "Update-available completion must show the version and release button.");
+    [app openReleasePage:app.updateReleaseButton];
+    check([gTestLastOpenedURL isEqualToString:@"https://github.com/darshil-here/TinyFlow/releases/tag/v9.9.9"],
+          "Open Release Page must open the release URL without installing anything.");
+
+    [app.updateChannelPopup selectItemWithTitle:@"Beta"];
+    [app updateChannelChanged:app.updateChannelPopup];
+    check(tf_setting_update_channel() == TFUpdateChannelBeta &&
+          [app.updateStatusLabel.stringValue isEqualToString:@"Not checked yet."] &&
+          app.updateReleaseButton.hidden,
+          "Changing update channel must clear stale results.");
+    capturedCompletion = nil;
+    [app checkForUpdates:app.checkForUpdatesButton];
+    check(checkerCalls == 2 && capturedChannel == TFUpdateChannelBeta,
+          "Checking after selecting Beta must pass the Beta channel.");
+
+    NSString *upToDateJSON = @"[{\"tag_name\":\"v1.0.0\",\"html_url\":\"https://github.com/darshil-here/TinyFlow/releases/tag/v1.0.0\",\"prerelease\":false,\"draft\":false}]";
+    TFUpdateCheckResult *upToDate = tf_update_evaluate([upToDateJSON dataUsingEncoding:NSUTF8StringEncoding],
+                                                       @"1.0.0",
+                                                       TFUpdateChannelBeta,
+                                                       nil);
+    check(upToDate.status == TFUpdateCheckStatusUpToDate,
+          "Mock feed must report up to date when current version matches.");
+    capturedCompletion(upToDate);
+    check([app.updateStatusLabel.stringValue containsString:@"Up to date"] &&
+          app.updateReleaseButton.hidden &&
+          app.checkForUpdatesButton.enabled,
+          "Up-to-date completion must show a clear inline result without an update button.");
+
+    capturedCompletion = nil;
+    [app checkForUpdates:app.checkForUpdatesButton];
+    NSError *offlineError = [NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorNotConnectedToInternet
+                                            userInfo:@{NSLocalizedDescriptionKey: @"The Internet connection appears to be offline."}];
+    capturedCompletion(tf_update_network_error_result(@"1.0.0", offlineError));
+    check([app.updateStatusLabel.stringValue containsString:@"offline"] &&
+          app.updateReleaseButton.hidden &&
+          app.checkForUpdatesButton.enabled &&
+          [app.checkForUpdatesButton.title isEqualToString:@"Check for Updates…"],
+          "Network errors must show a clear offline result and re-enable the button.");
+
+    capturedCompletion = nil;
+    [app checkForUpdates:app.checkForUpdatesButton];
+    NSData *badJSON = [@"not-json" dataUsingEncoding:NSUTF8StringEncoding];
+    TFUpdateCheckResult *apiError = tf_update_evaluate(badJSON, @"1.0.0", TFUpdateChannelBeta, nil);
+    check(apiError.status == TFUpdateCheckStatusError,
+          "Invalid release JSON must evaluate to an error.");
+    capturedCompletion(apiError);
+    check([app.updateStatusLabel.stringValue containsString:@"Couldn't check for updates"] &&
+          app.updateReleaseButton.hidden &&
+          app.checkForUpdatesButton.enabled,
+          "API/JSON errors must show a clear inline error result.");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -792,6 +959,7 @@ int main(void) {
 
         test_shell_pages_search_and_static_english();
         test_dock_icon_and_pages();
+        test_update_check_ui();
         puts("Settings shell, sidebar, search, static English, dock icon, and page controls tests passed.");
     }
     return EXIT_SUCCESS;
