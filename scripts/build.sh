@@ -62,7 +62,7 @@ xcrun clang -arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" \
     -framework AppKit -framework Foundation -framework AVFoundation \
     -framework AudioToolbox -framework ApplicationServices -framework Carbon \
     -framework CoreAudio -framework CoreGraphics -framework CoreMedia \
-    -framework QuartzCore -lz \
+    -framework QuartzCore -framework ServiceManagement -lz \
     -o "$contents/MacOS/TinyFlow"
 
 arch_info="$(lipo -archs "$contents/MacOS/TinyFlow")"

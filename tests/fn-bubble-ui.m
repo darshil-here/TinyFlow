@@ -1,6 +1,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -71,6 +72,26 @@ static float test_level_provider(void) { return gTestAudioLevel; }
 - (void)removeObjectForKey:(NSString *)key { [self.store removeObjectForKey:key]; }
 @end
 
+@interface TestBubbleSMAppService : NSObject
+@property (nonatomic, assign) SMAppServiceStatus status;
++ (instancetype)mainAppService;
+- (BOOL)registerAndReturnError:(NSError **)error;
+- (BOOL)unregisterAndReturnError:(NSError **)error;
+@end
+
+@implementation TestBubbleSMAppService
++ (instancetype)mainAppService {
+    static TestBubbleSMAppService *service = nil;
+    if (service == nil) {
+        service = [TestBubbleSMAppService new];
+        service.status = SMAppServiceStatusNotRegistered;
+    }
+    return service;
+}
+- (BOOL)registerAndReturnError:(NSError **)error { (void)error; return NO; }
+- (BOOL)unregisterAndReturnError:(NSError **)error { (void)error; return NO; }
+@end
+
 @interface TestBubbleWorkspace : NSObject
 + (instancetype)sharedWorkspace;
 - (BOOL)openURL:(NSURL *)url;
@@ -115,6 +136,7 @@ BOOL tf_auto_paste_access_ready(void) { return gTestAXReady; }
 BOOL tf_auto_paste_ax_trusted(void) { return gTestAXReady; }
 void tf_input_preferences_changed(void) {}
 void tf_relaunch_app(void) {}
+NSInteger tf_duplicate_instance_count(void) { return 0; }
 NSView *tf_vocabulary_settings_view(void) { return [NSView new]; }
 NSView *tf_agent_settings_view(void) { return [NSView new]; }
 
@@ -133,7 +155,9 @@ void tf_model_migrate_legacy_default(void) {}
 
 #define NSUserDefaults TestBubbleDefaults
 #define NSWorkspace TestBubbleWorkspace
+#define SMAppService TestBubbleSMAppService
 #import "../native/interface.m"
+#undef SMAppService
 #undef NSWorkspace
 #undef NSUserDefaults
 

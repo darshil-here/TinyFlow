@@ -345,7 +345,8 @@ echo "Running permissions defaults, migration, and action test..."
 xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     -I "$root/include" "$root/tests/permissions.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework ApplicationServices \
-    -framework Carbon -framework QuartzCore -framework Foundation -o "$tmp/permissions"
+    -framework Carbon -framework QuartzCore -framework Foundation \
+    -framework ServiceManagement -o "$tmp/permissions"
 "$tmp/permissions"
 
 echo "Running permissions paste-dispatch and shortcut fallback test..."
@@ -362,7 +363,7 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -fobjc-arc \
     "$root/tests/fn-bubble-ui.m" "$root/native/audio.m" "$root/native/shortcuts.m" \
     -framework AppKit -framework AVFoundation -framework AudioToolbox \
     -framework CoreAudio -framework ApplicationServices -framework Carbon \
-    -framework QuartzCore -framework Foundation \
+    -framework QuartzCore -framework Foundation -framework ServiceManagement \
     -o "$tmp/fn-bubble-ui"
 "$tmp/fn-bubble-ui"
 

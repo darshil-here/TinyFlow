@@ -44,6 +44,8 @@ uint32_t tf_setting_dictation_key(void);
 BOOL tf_setting_double_tap_enabled(void);
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void);
 BOOL tf_setting_auto_paste(void);
+BOOL tf_setting_launch_at_login(void);
+NSInteger tf_duplicate_instance_count(void);
 void tf_show_settings(void);
 void tf_show_setup(void);
 void tf_show_setup_if_needed(void);

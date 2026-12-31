@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,13 @@ static NSUInteger gInstallCalls = 0;
 static BOOL gTestHasLastTranscript = NO;
 static BOOL gTestCopyLastResult = YES;
 static NSUInteger gTestCopyLastCalls = 0;
+static NSInteger gTestDuplicateInstances = 0;
+static SMAppServiceStatus gTestLaunchAtLoginStatus = SMAppServiceStatusNotRegistered;
+static BOOL gTestLaunchAtLoginRegisterResult = YES;
+static BOOL gTestLaunchAtLoginUnregisterResult = YES;
+static NSError *gTestLaunchAtLoginError = nil;
+static NSUInteger gTestLaunchAtLoginRegisterCalls = 0;
+static NSUInteger gTestLaunchAtLoginUnregisterCalls = 0;
 static NSString *gInstallCode = nil;
 static void (^gInstallProgress)(double) = nil;
 static void (^gInstallCompletion)(NSError *) = nil;
@@ -122,6 +130,46 @@ static TestDefaults *gTestDefaults = nil;
     gRequestMicCalls++;
     if (gTestMicRequestGrant) gTestMicStatus = AVAuthorizationStatusAuthorized;
     if (handler != nil) handler(gTestMicRequestGrant);
+}
+@end
+
+@interface TestSMAppService : NSObject
+@property (nonatomic, assign) SMAppServiceStatus status;
++ (instancetype)mainAppService;
+- (BOOL)registerAndReturnError:(NSError **)error;
+- (BOOL)unregisterAndReturnError:(NSError **)error;
+@end
+
+@implementation TestSMAppService
++ (instancetype)mainAppService {
+    static TestSMAppService *service = nil;
+    if (service == nil) {
+        service = [TestSMAppService new];
+        service.status = SMAppServiceStatusNotRegistered;
+    }
+    return service;
+}
+- (BOOL)registerAndReturnError:(NSError **)error {
+    gTestLaunchAtLoginRegisterCalls++;
+    if (!gTestLaunchAtLoginRegisterResult) {
+        if (error != NULL) *error = gTestLaunchAtLoginError;
+        return NO;
+    }
+    if (self.status != SMAppServiceStatusRequiresApproval) {
+        self.status = SMAppServiceStatusEnabled;
+    }
+    gTestLaunchAtLoginStatus = self.status;
+    return YES;
+}
+- (BOOL)unregisterAndReturnError:(NSError **)error {
+    gTestLaunchAtLoginUnregisterCalls++;
+    if (!gTestLaunchAtLoginUnregisterResult) {
+        if (error != NULL) *error = gTestLaunchAtLoginError;
+        return NO;
+    }
+    self.status = SMAppServiceStatusNotRegistered;
+    gTestLaunchAtLoginStatus = self.status;
+    return YES;
 }
 @end
 
@@ -231,6 +279,7 @@ BOOL tf_auto_paste_ax_trusted(void) { return gTestAXTrusted; }
 void tf_prompt_accessibility(void) { gPromptAXCalls++; }
 void tf_input_preferences_changed(void) { gInputPrefsChangedCalls++; }
 void tf_relaunch_app(void) { gRelaunchCalls++; }
+NSInteger tf_duplicate_instance_count(void) { return gTestDuplicateInstances; }
 NSView *tf_vocabulary_settings_view(void) { return [[NSView alloc] initWithFrame:NSZeroRect]; }
 NSView *tf_agent_settings_view(void) { return [[NSView alloc] initWithFrame:NSZeroRect]; }
 
@@ -246,7 +295,9 @@ static void test_noop_activate(id self, SEL _cmd) {
 #define NSUserDefaults TestDefaults
 #define AVCaptureDevice TestCaptureDevice
 #define NSWorkspace TestWorkspaceProxy
+#define SMAppService TestSMAppService
 #import "../native/interface.m"
+#undef SMAppService
 #undef NSWorkspace
 #undef AVCaptureDevice
 #undef NSUserDefaults
@@ -297,6 +348,14 @@ static void reset_env(void) {
     gTestHasLastTranscript = NO;
     gTestCopyLastResult = YES;
     gTestCopyLastCalls = 0;
+    gTestDuplicateInstances = 0;
+    gTestLaunchAtLoginStatus = SMAppServiceStatusNotRegistered;
+    gTestLaunchAtLoginRegisterResult = YES;
+    gTestLaunchAtLoginUnregisterResult = YES;
+    gTestLaunchAtLoginError = nil;
+    gTestLaunchAtLoginRegisterCalls = 0;
+    gTestLaunchAtLoginUnregisterCalls = 0;
+    [TestSMAppService mainAppService].status = SMAppServiceStatusNotRegistered;
     gInstallCode = nil;
     gInstallProgress = nil;
     gInstallCompletion = nil;
@@ -427,14 +486,26 @@ static void test_guided_setup_and_reentry(void) {
     check(gMigrateCalls == 1, "Launch checks for a legacy bundled model before deciding onboarding.");
 
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 3.0 &&
+    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 3.0 &&
+          gSetup.backButton.enabled && [gSetup.stepHeading.stringValue isEqualToString:@"Try dictation"] &&
+          gSetup.nextButton.enabled && [gSetup.nextButton.title isEqualToString:@"Skip Practice"] &&
+          !gSetup.toggleButton.enabled,
+          "Continue advances to isolated practice as step 3 before optional permission steps.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupAutoPaste && gSetup.progressIndicator.doubleValue == 4.0 &&
+          [gSetup.stepHeading.stringValue isEqualToString:@"Set up Auto-Paste"] &&
+          !gSetup.pasteButton.hidden && [gSetup.nextButton.title isEqualToString:@"Continue without Auto-Paste"],
+          "Practice skip advances to the optional Auto-Paste step as step 4.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 5.0 &&
           gSetup.backButton.enabled && [gSetup.fnStatus.stringValue containsString:@"required"] &&
           [gSetup.fnStatus.stringValue containsString:@"Right Option"] &&
           [gSetup.fnInstructions.stringValue containsString:@"Hold Right Option"] &&
-          [gSetup.fnInstructions.stringValue containsString:@"Double-tap Right Option"],
-          "Continue advances progress, enables Back, and shows missing Right Option Input Monitoring permission.");
+          [gSetup.fnInstructions.stringValue containsString:@"Double-tap Right Option"] &&
+          [gSetup.nextButton.title isEqualToString:@"Continue without Right Option"],
+          "Auto-Paste skip advances to optional shortcut setup as step 5 with missing Input Monitoring details.");
     [gSetup previousStep:nil];
-    check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 2.0,
+    check(gSetup.step == TFSetupAutoPaste && gSetup.progressIndicator.doubleValue == 4.0,
           "Back returns to the prior setup step and progress.");
     [gSetup finishSetup:nil];
     check([defaults boolForKey:kTFPrefSetupCompleted], "Skip records dismissal.");
@@ -449,14 +520,19 @@ static void test_guided_setup_and_reentry(void) {
     check(gSetup != nil && gSetup.step == TFSetupMicrophone,
           "Existing users can reopen setup explicitly.");
     [gSetup nextStep:nil];
-    check(gSetup.fnButton.hidden && [gSetup.fnStatus.stringValue containsString:@"off"],
-          "Saved dictation key Off must hide the permission prompt and show off.");
-    [gSetup nextStep:nil];
-    check(gSetup.pasteButton.hidden, "Saved Auto-Paste Off must hide the permission prompt.");
-    [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 5.0 &&
+    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 3.0 &&
           !gSetup.toggleButton.enabled,
-          "Practice should direct users back if microphone access is missing.");
+          "Practice is step 3 and should direct users back if microphone access is missing.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupAutoPaste && gSetup.progressIndicator.doubleValue == 4.0 &&
+          gSetup.pasteButton.hidden && gSetup.pasteRepairToggle.hidden && gSetup.pasteRepair.hidden,
+          "Saved Auto-Paste Off must hide the permission prompt on step 4.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 5.0 &&
+          gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
+          [gSetup.fnStatus.stringValue containsString:@"off"] &&
+          [gSetup.stepHeading.stringValue isEqualToString:@"Set up dictation key"],
+          "Saved dictation key Off must hide the permission prompt and show off on step 5.");
     [gSetup nextStep:nil];
     check(gSetup.step == TFSetupFinish && gSetup.progressIndicator.doubleValue == 6.0 &&
           gSetup.skipButton.hidden && gSetup.finishShortcut.hidden &&
@@ -479,11 +555,15 @@ static void test_isolated_practice_and_finish(void) {
     tf_show_setup();
     gTestSetupVisible = YES;
 
+    check(gSetup.step == TFSetupMicrophone && gSetup.progressIndicator.doubleValue == 2.0,
+          "Installed model starts setup at microphone, step 2.");
     TFPracticeReceiver beforePractice = tf_capture_practice_receiver();
     check(beforePractice != nil, "Captures begun on setup steps remain isolated.");
     [gSetup nextStep:nil];
-    [gSetup nextStep:nil];
-    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupPractice && gSetup.progressIndicator.doubleValue == 3.0 &&
+          gSetup.toggleButton.enabled && gSetup.nextButton.enabled &&
+          [gSetup.nextButton.title isEqualToString:@"Skip Practice"],
+          "Practice is step 3 and works with only the model and microphone, before optional permissions.");
     beforePractice(@"Stale transcript");
     check(gSetup.practiceView.string.length == 0, "A capture from another step must not complete practice.");
 
@@ -495,10 +575,21 @@ static void test_isolated_practice_and_finish(void) {
           "Recording confirms microphone operation and holds the current step.");
     gLastStatus = TF_DONE;
     receiver(@"  A successful practice  ");
-    check([gSetup.practiceView.string isEqualToString:@"A successful practice"] && gSetup.practiceSucceeded,
-          "Successful isolated transcript completes practice.");
+    check([gSetup.practiceView.string isEqualToString:@"A successful practice"] && gSetup.practiceSucceeded &&
+          [gSetup.practiceStatus.stringValue containsString:@"Transcript received"] &&
+          [gSetup.practiceStatus.stringValue containsString:@"Auto-Paste"] &&
+          [gSetup.nextButton.title isEqualToString:@"Set up Auto-Paste"],
+          "Successful isolated transcript completes practice and clearly offers Auto-Paste next.");
     [gSetup nextStep:nil];
-    check(gSetup.step == TFSetupFinish &&
+    check(gSetup.step == TFSetupAutoPaste && gSetup.progressIndicator.doubleValue == 4.0 &&
+          [gSetup.pasteIntro.stringValue containsString:@"practice transcript came through"] &&
+          [gSetup.pasteIntro.stringValue containsString:@"Enable Auto-Paste"],
+          "Auto-Paste step follows successful practice and acknowledges the practice transcript.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFn && gSetup.progressIndicator.doubleValue == 5.0,
+          "Auto-Paste advances to optional shortcut setup.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFinish && gSetup.progressIndicator.doubleValue == 6.0 &&
           ![gSetup.finishShortcut.stringValue containsString:@"⌃⇧Space"] &&
           ![gSetup.finishShortcut.stringValue containsString:@"Fn"] &&
           [gSetup.finishShortcut.stringValue containsString:@"Right Option"] &&
@@ -1076,6 +1167,10 @@ static void test_setup_fn_and_paste_cleanup(void) {
 
     tf_show_setup();
     [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupPractice, "Microphone advances to practice before permissions.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupAutoPaste, "Practice skip advances to Auto-Paste.");
+    [gSetup nextStep:nil];
     check(gSetup.step == TFSetupFn, "Should navigate to dictation-key setup page.");
     check([gSetup.stepHeading.stringValue isEqualToString:@"Set up Right Option"],
           "Setup heading must name the configured Right Option shortcut.");
@@ -1130,11 +1225,11 @@ static void test_setup_fn_and_paste_cleanup(void) {
     gTestFnReady = YES;
     [gSetup refreshPermissions];
     check(gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
-          !gSetup.fnRepairExpanded && [gSetup.nextButton.title isEqualToString:@"Continue"],
+          !gSetup.fnRepairExpanded && [gSetup.nextButton.title isEqualToString:@"Continue to Finish"],
           "Granted Input Monitoring must hide primary action and repair disclosure and reset expanded state.");
 
-    /* Advance to Auto-Paste page (missing). */
-    [gSetup nextStep:nil];
+    /* Return to Auto-Paste page (missing). */
+    [gSetup previousStep:nil];
     check(gSetup.step == TFSetupAutoPaste, "Should navigate to Auto-Paste setup page.");
     NSMutableArray<NSString *> *pasteAllText = [NSMutableArray array];
     collect_text_values(gSetup.pages[TFSetupAutoPaste], pasteAllText, YES);
@@ -1179,7 +1274,7 @@ static void test_setup_fn_and_paste_cleanup(void) {
     gTestAXTrusted = YES;
     [gSetup refreshPermissions];
     check(gSetup.pasteButton.hidden && gSetup.pasteRepairToggle.hidden && gSetup.pasteRepair.hidden &&
-          !gSetup.pasteRepairExpanded && [gSetup.nextButton.title isEqualToString:@"Continue"],
+          !gSetup.pasteRepairExpanded && [gSetup.nextButton.title isEqualToString:@"Set up Shortcut"],
           "Granted Auto-Paste must hide primary action and repair disclosure and reset expanded state.");
 
     /* Layout sanity: expanded missing pages fit inside default setup window height (380pt). */
@@ -1207,13 +1302,133 @@ static void test_setup_fn_and_paste_cleanup(void) {
     check(!gSetup.fnRepairExpanded && !gSetup.pasteRepairExpanded,
           "Reopening setup must reset repair disclosures to collapsed.");
     [gSetup nextStep:nil];
-    check(gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
+    check(gSetup.step == TFSetupPractice, "Reopened setup advances to practice first.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupAutoPaste &&
+          gSetup.pasteButton.hidden && gSetup.pasteRepairToggle.hidden && gSetup.pasteRepair.hidden,
+          "Disabled Auto-Paste hides primary button, toggle, and repair block.");
+    [gSetup nextStep:nil];
+    check(gSetup.step == TFSetupFn &&
+          gSetup.fnButton.hidden && gSetup.fnRepairToggle.hidden && gSetup.fnRepair.hidden &&
           [gSetup.fnStatus.stringValue containsString:@"off"] &&
           [gSetup.stepHeading.stringValue isEqualToString:@"Set up dictation key"],
           "Disabled dictation key hides primary button, toggle, and repair block and shows off.");
-    [gSetup nextStep:nil];
-    check(gSetup.pasteButton.hidden && gSetup.pasteRepairToggle.hidden && gSetup.pasteRepair.hidden,
-          "Disabled Auto-Paste hides primary button, toggle, and repair block.");
+}
+
+static void test_launch_at_login_and_duplicate_warning(void) {
+    reset_env();
+    check(tf_setting_launch_at_login() == NO, "Launch at Login preference must default off.");
+    tf_show_settings();
+    check([gSettings.launchAtLoginSwitch isKindOfClass:[NSSwitch class]] &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff,
+          "Settings Launch at Login NSSwitch must default off.");
+    check([[gSettings.launchAtLoginSwitch accessibilityLabel] isEqualToString:@"Launch at Login"] &&
+          gSettings.launchAtLoginSwitch.toolTip.length > 0,
+          "Launch at Login switch must expose an accessibility label and tooltip.");
+    check(gSettings.launchAtLoginFeedbackLabel.hidden && gSettings.duplicateWarningLabel.hidden,
+          "Launch at Login feedback and duplicate warning start hidden.");
+    check(gTestLaunchAtLoginRegisterCalls == 0 && gTestLaunchAtLoginUnregisterCalls == 0,
+          "Opening Settings must not register or unregister login items.");
+
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginRegisterCalls == 1 &&
+          gTestLaunchAtLoginStatus == SMAppServiceStatusEnabled &&
+          tf_setting_launch_at_login() == YES &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
+          !gSettings.launchAtLoginFeedbackLabel.hidden &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"launch at login"],
+          "Enabling Launch at Login registers the main app and persists the preference.");
+
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOff;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginUnregisterCalls == 1 &&
+          gTestLaunchAtLoginStatus == SMAppServiceStatusNotRegistered &&
+          tf_setting_launch_at_login() == NO &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"no longer"],
+          "Disabling Launch at Login unregisters the main app and persists the preference.");
+
+    gTestLaunchAtLoginRegisterResult = NO;
+    gTestLaunchAtLoginError = [NSError errorWithDomain:@"Test" code:1
+                                             userInfo:@{NSLocalizedDescriptionKey: @"Service unavailable"}];
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginRegisterCalls == 2 &&
+          gTestLaunchAtLoginStatus == SMAppServiceStatusNotRegistered &&
+          tf_setting_launch_at_login() == NO &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          !gSettings.launchAtLoginFeedbackLabel.hidden &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not enable Launch at Login"] &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Service unavailable"],
+          "Failed enable must revert the switch and show clear inline feedback.");
+    gTestLaunchAtLoginRegisterResult = YES;
+    gTestLaunchAtLoginError = nil;
+
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(tf_setting_launch_at_login() == YES &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn,
+          "Retry after failure enables Launch at Login.");
+    gTestLaunchAtLoginUnregisterResult = NO;
+    gTestLaunchAtLoginError = [NSError errorWithDomain:@"Test" code:2
+                                             userInfo:@{NSLocalizedDescriptionKey: @"Operation not permitted"}];
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOff;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginStatus == SMAppServiceStatusEnabled &&
+          tf_setting_launch_at_login() == YES &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Could not disable Launch at Login"] &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Operation not permitted"],
+          "Failed disable must revert the switch on and show clear inline feedback.");
+    gTestLaunchAtLoginUnregisterResult = YES;
+    gTestLaunchAtLoginError = nil;
+
+    reset_env();
+    [TestSMAppService mainAppService].status = SMAppServiceStatusRequiresApproval;
+    tf_show_settings();
+    check(gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          tf_setting_launch_at_login() == NO &&
+          !gSettings.launchAtLoginFeedbackLabel.hidden &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"] &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Login Items"],
+          "Requires Approval status must be reflected on load with inline guidance.");
+
+    gSettings.launchAtLoginSwitch.state = NSControlStateValueOn;
+    [gSettings launchAtLoginToggled:gSettings.launchAtLoginSwitch];
+    check(gTestLaunchAtLoginRegisterCalls == 1 &&
+          gSettings.launchAtLoginSwitch.state == NSControlStateValueOff &&
+          tf_setting_launch_at_login() == NO &&
+          [gSettings.launchAtLoginFeedbackLabel.stringValue containsString:@"Approve TinyFlow"],
+          "Registration that still requires approval must revert the switch and explain the approval step.");
+
+    reset_env();
+    [TestSMAppService mainAppService].status = SMAppServiceStatusEnabled;
+    tf_show_settings();
+    check(gSettings.launchAtLoginSwitch.state == NSControlStateValueOn &&
+          tf_setting_launch_at_login() == YES &&
+          gSettings.launchAtLoginFeedbackLabel.hidden,
+          "Existing Enabled login item status must be reflected on load.");
+
+    reset_env();
+    tf_show_settings();
+    check(gSettings.duplicateWarningLabel.hidden, "Single running instance must not show duplicate warning.");
+    gTestDuplicateInstances = 1;
+    [gSettings refreshAll];
+    check(!gSettings.duplicateWarningLabel.hidden &&
+          [gSettings.duplicateWarningLabel.stringValue containsString:@"Another TinyFlow is running"] &&
+          [gSettings.duplicateWarningLabel.stringValue containsString:@"Quit duplicate copies"],
+          "Settings must warn when another TinyFlow instance is running.");
+    gTestDuplicateInstances = 2;
+    [gSettings refreshAll];
+    check(!gSettings.duplicateWarningLabel.hidden &&
+          [gSettings.duplicateWarningLabel.stringValue containsString:@"2 other TinyFlow copies"] &&
+          [gSettings.duplicateWarningLabel.stringValue containsString:@"double shortcuts"],
+          "Settings duplicate warning must report multiple other copies.");
+    gTestDuplicateInstances = 0;
+    [gSettings refreshAll];
+    check(gSettings.duplicateWarningLabel.hidden,
+          "Duplicate warning hides again when no other copies are running.");
 }
 
 int main(void) {
@@ -1235,6 +1450,7 @@ int main(void) {
         test_language_download_keeps_active_language();
         test_actions_finder_reveal_and_explicit_toggles();
         test_settings_redesign_states_menu_and_polling();
+        test_launch_at_login_and_duplicate_warning();
 
         puts("Permissions, guided setup, isolated practice, language picker, and Settings redesign tests passed.");
     }

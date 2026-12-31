@@ -53,6 +53,7 @@ static int gTestLastFnSetEnabled = -1;
 
 static NSString *gTestOpenedURL = nil;
 static NSUInteger gTestOpenedURLCalls = 0;
+static NSUInteger gTestShowSettingsCalls = 0;
 static NSUInteger gTestOverlayCalls = 0;
 static uint32_t gTestLastOverlayStatus = TF_READY;
 static uint32_t gTestLastOverlayMode = TF_OVERLAY_SUPPRESSED;
@@ -78,6 +79,7 @@ static NSUInteger gPostedEventCount = 0;
 @interface TestRunningApp : NSObject
 @property (nonatomic, assign) pid_t processIdentifier;
 @property (nonatomic, copy) NSString *localizedName;
+@property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, assign, getter=isTerminated) BOOL terminated;
 @end
 
@@ -301,7 +303,7 @@ uint32_t tf_setting_dictation_key(void) { return gTestDictationKey; }
 BOOL tf_setting_double_tap_enabled(void) { return gTestDoubleTapEnabled; }
 TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) { return gTestToggleShortcut; }
 BOOL tf_setting_auto_paste(void) { return gTestAutoPastePref; }
-void tf_show_settings(void) {}
+void tf_show_settings(void) { gTestShowSettingsCalls++; }
 void tf_show_setup(void) {}
 void tf_show_setup_if_needed(void) {}
 TFPracticeReceiver tf_capture_practice_receiver(void) { return nil; }
@@ -513,6 +515,7 @@ static void reset_env(void) {
     gToggleShortcut = tf_toggle_shortcut_none();
     gTestOpenedURL = nil;
     gTestOpenedURLCalls = 0;
+    gTestShowSettingsCalls = 0;
     gTestOverlayCalls = 0;
     gTestLastOverlayStatus = TF_READY;
     gTestLastOverlayMode = TF_OVERLAY_SUPPRESSED;
@@ -1196,7 +1199,8 @@ static void test_menu_prompts_version_and_diagnostics(void) {
                                            YES, NO,
                                            YES, NO, YES,
                                            diagCombo,
-                                           YES);
+                                           YES,
+                                           0);
     check([diag containsString:@"0.2.0 (2)"] &&
           [diag containsString:@"4242"] &&
           [diag containsString:@"/tmp/TinyFlow.app"] &&
@@ -1207,8 +1211,23 @@ static void test_menu_prompts_version_and_diagnostics(void) {
           [diag containsString:@"Toggle Shortcut (⌃⇧Space): Registered"] &&
           [diag containsString:@"Post-event preflight: Denied"] &&
           [diag containsString:@"Accessibility trust: Trusted"] &&
+          [diag containsString:@"Duplicate Instances: None"] &&
           ![diag containsString:@"SECRET_PHRASE_SHOULD_NOT_DIAG"],
           "Diagnostics must include version, PID, app path, shortcut config, split flags, and zero user text.");
+    NSString *dupDiag = tf_format_diagnostics(@"0.2.0 (2)",
+                                              @"/tmp/TinyFlow.app",
+                                              4242,
+                                              AVAuthorizationStatusAuthorized,
+                                              TF_DICTATION_KEY_RIGHT_OPTION,
+                                              YES,
+                                              YES, NO,
+                                              YES, NO, YES,
+                                              diagCombo,
+                                              YES,
+                                              2);
+    check([dupDiag containsString:@"Duplicate Instances: 2 other copy"] &&
+          [dupDiag containsString:@"quit duplicates"],
+          "Diagnostics must warn when duplicate TinyFlow instances are running.");
 
     /* 6. Multi-representation PNG loader produces bounded 22pt image with 1x and @2x reps. */
     NSString *tmpBundleDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1257,6 +1276,45 @@ static void test_capture_start_failure_does_not_preload(void) {
     check(gTestPreloadCalls == 0, "Failed capture start must not request preload.");
 }
 
+static void test_reopen_and_duplicate_instances(void) {
+    reset_env();
+    TFAppDelegate *delegate = [TFAppDelegate new];
+    gTestShowSettingsCalls = 0;
+    BOOL reopened = [delegate applicationShouldHandleReopen:[NSApplication sharedApplication] hasVisibleWindows:NO];
+    check(reopened == YES && gTestShowSettingsCalls == 1,
+          "Reopening the running app must open TinyFlow Settings.");
+    gAppDidFinishLaunching = NO;
+    gTestShowSettingsCalls = 0;
+    BOOL openedEarly = [delegate applicationOpenUntitledFile:[NSApplication sharedApplication]];
+    check(openedEarly == NO && gTestShowSettingsCalls == 0,
+          "Launch-time open-untitled-file must not interrupt menu-bar-only normal launch.");
+    gAppDidFinishLaunching = YES;
+    BOOL opened = [delegate applicationOpenUntitledFile:[NSApplication sharedApplication]];
+    check(opened == YES && gTestShowSettingsCalls == 1,
+          "Finder/Spotlight open-untitled-file request must open TinyFlow Settings.");
+    gAppDidFinishLaunching = NO;
+
+    NSString *bundleId = @"io.github.darshil-here.TinyFlow";
+    TestRunningApp *selfApp = make_app(1001, @"TinyFlow");
+    selfApp.bundleIdentifier = bundleId;
+    TestRunningApp *otherCopy = make_app(1002, @"TinyFlow");
+    otherCopy.bundleIdentifier = bundleId;
+    TestRunningApp *terminatedCopy = make_app(1003, @"TinyFlow");
+    terminatedCopy.bundleIdentifier = bundleId;
+    terminatedCopy.terminated = YES;
+    TestRunningApp *otherApp = make_app(1004, @"TextEdit");
+    otherApp.bundleIdentifier = @"com.apple.TextEdit";
+    NSArray<NSRunningApplication *> *apps = (NSArray<NSRunningApplication *> *)@[
+        selfApp, otherCopy, terminatedCopy, otherApp,
+    ];
+    check(tf_count_other_instances(apps, bundleId, 1001) == 1,
+          "Duplicate instance detection must count only other live copies with the same bundle id.");
+    check(tf_count_other_instances(apps, @"", 1001) == 0,
+          "Duplicate instance detection must stay off when bundle id is unavailable.");
+    check(tf_count_other_instances(apps, bundleId, 1002) == 1,
+          "Duplicate instance detection must exclude the current process, not a fixed pid.");
+}
+
 int main(void) {
     @autoreleasepool {
         test_permission_readiness_and_prompts();
@@ -1267,6 +1325,7 @@ int main(void) {
         test_toggle_shortcut_registration_and_conflict();
         test_escape_hotkey_registration_lifecycle();
         test_menu_prompts_version_and_diagnostics();
+        test_reopen_and_duplicate_instances();
         test_capture_start_failure_does_not_preload();
         puts("Permissions readiness, same-focus paste dispatch, and configurable shortcut tests passed.");
     }

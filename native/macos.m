@@ -64,6 +64,7 @@ static TinyFlowToggleShortcut gToggleShortcut = { -1, 0 };
 static NSRunningApplication *gLastExternalApp = nil;
 static id gAppActivateObserver = nil;
 static id gWakeObserver = nil;
+static BOOL gAppDidFinishLaunching = NO;
 
 static TFCaptureContext *gActiveCapture = nil;
 static TFCaptureContext *gReadyDelivery = nil;
@@ -516,6 +517,30 @@ static NSString *tf_dictation_key_label(void) {
     return [NSString stringWithUTF8String:tf_dictation_key_name(tf_setting_dictation_key())] ?: @"Off";
 }
 
+static NSInteger tf_count_other_instances(NSArray<NSRunningApplication *> *apps,
+                                          NSString *bundleId,
+                                          pid_t selfPid) {
+    if (bundleId.length == 0) return 0;
+    NSInteger count = 0;
+    for (NSRunningApplication *app in apps) {
+        if (app.isTerminated) continue;
+        if (app.processIdentifier == selfPid) continue;
+        if ([app.bundleIdentifier isEqualToString:bundleId]) count++;
+    }
+    return count;
+}
+
+NSInteger tf_duplicate_instance_count(void) {
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length == 0) return 0;
+    id workspace = [NSWorkspace sharedWorkspace];
+    if (![workspace respondsToSelector:@selector(runningApplications)]) return 0;
+    NSArray<NSRunningApplication *> *apps = [workspace runningApplications];
+    return tf_count_other_instances(apps,
+                                    bundleId,
+                                    [[NSProcessInfo processInfo] processIdentifier]);
+}
+
 static NSString *tf_format_diagnostics(NSString *versionLabel,
                                        NSString *appPath,
                                        pid_t pid,
@@ -528,7 +553,8 @@ static NSString *tf_format_diagnostics(NSString *versionLabel,
                                        BOOL postEventAccess,
                                        BOOL axTrusted,
                                        TinyFlowToggleShortcut toggleShortcut,
-                                       BOOL hotKeyRegistered) {
+                                       BOOL hotKeyRegistered,
+                                       NSInteger duplicateInstances) {
     BOOL keyEnabled = (dictationKey != TF_DICTATION_KEY_OFF);
     TFAutoPasteMenuMode pasteMode = tf_auto_paste_menu_mode(autoPastePrefEnabled ? 1 : 0,
                                                             postEventAccess ? 1 : 0,
@@ -556,6 +582,12 @@ static NSString *tf_format_diagnostics(NSString *versionLabel,
          tf_toggle_shortcut_display(toggleShortcut),
          hotKeyRegistered ? @"Registered" : @"Unavailable"];
     }
+    if (duplicateInstances > 0) {
+        [s appendFormat:@"Duplicate Instances: %ld other copy running — quit duplicates to avoid double shortcuts/paste.\n",
+         (long)duplicateInstances];
+    } else {
+        [s appendString:@"Duplicate Instances: None\n"];
+    }
     [s appendString:@"Note: Ad-hoc rebuilds change code identity; System Settings toggles can stay ON for an older build."];
     return [s copy];
 }
@@ -574,7 +606,8 @@ static NSString *tf_current_diagnostics_text(void) {
                                  tf_auto_paste_access_ready(),
                                  tf_auto_paste_ax_trusted(),
                                  tf_setting_toggle_shortcut(),
-                                 gHotKeyRegistered);
+                                 gHotKeyRegistered,
+                                 tf_duplicate_instance_count());
 }
 
 NSString *tf_diagnostics_text(void) {
@@ -1196,6 +1229,21 @@ static void tf_fn_status_callback(void) {
     tf_sync_toggle_hotkey_from_pref();
     tf_refresh_menu();
     tf_show_setup_if_needed();
+    gAppDidFinishLaunching = YES;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    tf_show_settings();
+    return YES;
+}
+
+- (BOOL)applicationOpenUntitledFile:(NSApplication *)sender {
+    (void)sender;
+    if (!gAppDidFinishLaunching) return NO;
+    tf_show_settings();
+    return YES;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {

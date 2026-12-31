@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 #include "../include/tinyflow-ui.h"
 #include "../include/tinyflow-models.h"
@@ -20,6 +21,7 @@ static NSString * const kTFPrefDictationKey                 = @"com.tinyflow.dic
 static NSString * const kTFPrefDoubleTapEnabled             = @"com.tinyflow.doubleTapEnabled";
 static NSString * const kTFPrefToggleShortcut               = @"com.tinyflow.toggleShortcut";
 static NSString * const kTFPrefAutoPaste                    = @"com.tinyflow.autoPaste";
+static NSString * const kTFPrefLaunchAtLogin                = @"com.tinyflow.launchAtLogin";
 static NSString * const kTFPrefSetupCompleted               = @"com.tinyflow.setupCompleted";
 
 static NSString * const kTFTabDictation       = @"dictation";
@@ -302,6 +304,7 @@ static void tf_set_pref_dictation_key(uint32_t key);
 static void tf_set_pref_double_tap(BOOL enabled);
 static void tf_set_pref_toggle_shortcut(TinyFlowToggleShortcut shortcut);
 static void tf_set_pref_auto_paste(BOOL enabled);
+static void tf_set_pref_launch_at_login(BOOL enabled);
 static void tf_mark_setup_done(void);
 static void tf_sync_permissions(void);
 static void tf_sync_language_controls(BOOL reloadMenu);
@@ -1819,12 +1822,16 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 @property (nonatomic, strong) NSPopUpButton *dictationKeyPopup;
 @property (nonatomic, strong) NSSwitch *doubleTapSwitch;
 @property (nonatomic, strong) NSSwitch *autoPasteSwitch;
+@property (nonatomic, strong) NSSwitch *launchAtLoginSwitch;
 @property (nonatomic, strong) NSStackView *shortcutKeycaps;
 @property (nonatomic, strong) NSButton *toggleShortcutRecordButton;
 @property (nonatomic, strong) NSButton *toggleShortcutClearButton;
 @property (nonatomic, strong) NSButton *lastCopyButton;
 @property (nonatomic, strong) NSTextField *toggleShortcutFeedbackLabel;
 @property (nonatomic, strong) NSView *toggleShortcutFeedbackRow;
+@property (nonatomic, strong) NSTextField *launchAtLoginFeedbackLabel;
+@property (nonatomic, strong) NSView *launchAtLoginFeedbackRow;
+@property (nonatomic, strong) NSTextField *duplicateWarningLabel;
 @property (nonatomic, assign) BOOL recordingToggleShortcut;
 @property (nonatomic, strong, nullable) id shortcutMonitor;
 @property (nonatomic, strong) NSTextField *liveStatusLabel;
@@ -1860,6 +1867,10 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 - (void)refreshDictationControls;
 - (void)copyLastTranscriptClicked:(id _Nullable)sender;
 - (void)setToggleShortcutFeedback:(NSString *)text color:(NSColor *)color;
+- (void)setLaunchAtLoginFeedback:(NSString *)text color:(NSColor *)color;
+- (void)refreshLaunchAtLogin;
+- (void)refreshDuplicateWarning;
+- (void)launchAtLoginToggled:(NSSwitch *)sender;
 - (void)updateToggleShortcutDisplay;
 - (void)removeShortcutMonitor;
 - (void)finishToggleShortcutRecordingWithFeedback:(NSString *)feedback color:(NSColor *)color;
@@ -2104,6 +2115,13 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     _autoPasteSwitch.toolTip = @"Paste transcripts into the active field.";
     [_autoPasteSwitch setAccessibilityLabel:@"Auto-paste into active app"];
 
+    _launchAtLoginSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+    _launchAtLoginSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    _launchAtLoginSwitch.target = self;
+    _launchAtLoginSwitch.action = @selector(launchAtLoginToggled:);
+    _launchAtLoginSwitch.toolTip = @"Launch TinyFlow automatically when you log in.";
+    [_launchAtLoginSwitch setAccessibilityLabel:@"Launch at Login"];
+
     _shortcutKeycaps = [[NSStackView alloc] initWithFrame:NSZeroRect];
     _shortcutKeycaps.translatesAutoresizingMaskIntoConstraints = NO;
     _shortcutKeycaps.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -2134,6 +2152,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         tf_settings_row(tf_label(@"Double-tap to toggle", rowFont, [NSColor labelColor]), _doubleTapSwitch, 34.0),
         tf_settings_row(tf_label(@"Toggle shortcut", rowFont, [NSColor labelColor]), shortcutTrailing, 34.0),
         tf_settings_row(tf_label(@"Auto-paste", rowFont, [NSColor labelColor]), _autoPasteSwitch, 34.0),
+        tf_settings_row(tf_label(@"Launch at Login", rowFont, [NSColor labelColor]), _launchAtLoginSwitch, 34.0),
     ]);
 
     _toggleShortcutFeedbackLabel = tf_caption(@"");
@@ -2143,6 +2162,19 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     _toggleShortcutFeedbackRow.translatesAutoresizingMaskIntoConstraints = NO;
     _toggleShortcutFeedbackRow.hidden = YES;
     tf_pin_edges(_toggleShortcutFeedbackLabel, _toggleShortcutFeedbackRow, NSEdgeInsetsMake(0.0, 2.0, 0.0, 2.0));
+
+    _launchAtLoginFeedbackLabel = tf_caption(@"");
+    _launchAtLoginFeedbackLabel.hidden = YES;
+    [_launchAtLoginFeedbackLabel setAccessibilityLabel:@"Launch at Login status"];
+    _launchAtLoginFeedbackRow = [[NSView alloc] initWithFrame:NSZeroRect];
+    _launchAtLoginFeedbackRow.translatesAutoresizingMaskIntoConstraints = NO;
+    _launchAtLoginFeedbackRow.hidden = YES;
+    tf_pin_edges(_launchAtLoginFeedbackLabel, _launchAtLoginFeedbackRow, NSEdgeInsetsMake(0.0, 2.0, 0.0, 2.0));
+
+    _duplicateWarningLabel = tf_caption(@"");
+    _duplicateWarningLabel.hidden = YES;
+    _duplicateWarningLabel.textColor = [NSColor systemOrangeColor];
+    [_duplicateWarningLabel setAccessibilityLabel:@"Duplicate TinyFlow warning"];
 
     // Permissions group (compact summary + Fix button + real disclosure to per-service actions & repair)
     _permissionsSummaryDot = tf_dot_view(10.0);
@@ -2255,13 +2287,15 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     [footerSpacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSView *footer = tf_hstack(@[_setupBtn, footerSpacer, _moreButton], 8.0);
 
-    NSStackView *stack = tf_vstack(@[deviceGroup, controlsGroup, _toggleShortcutFeedbackRow, permGroup, footer], 10.0);
+    NSStackView *stack = tf_vstack(@[deviceGroup, controlsGroup, _toggleShortcutFeedbackRow, _launchAtLoginFeedbackRow, permGroup, _duplicateWarningLabel, footer], 10.0);
     for (NSView *v in stack.arrangedSubviews) {
         [v.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     }
     [stack setCustomSpacing:4.0 afterView:controlsGroup];
     [stack setCustomSpacing:4.0 afterView:_toggleShortcutFeedbackRow];
-    [stack setCustomSpacing:12.0 afterView:permGroup];
+    [stack setCustomSpacing:4.0 afterView:_launchAtLoginFeedbackRow];
+    [stack setCustomSpacing:8.0 afterView:permGroup];
+    [stack setCustomSpacing:8.0 afterView:_duplicateWarningLabel];
 
     NSView *container = [[NSView alloc] initWithFrame:NSZeroRect];
     container.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2288,6 +2322,7 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
         self.toggleShortcutRecordButton,
         self.toggleShortcutClearButton,
         self.autoPasteSwitch,
+        self.launchAtLoginSwitch,
         self.permissionsFixButton,
         self.permissionsDisclosureButton,
         self.micBtn,
@@ -2396,6 +2431,8 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     [super refreshAll];
     [self refreshDictationControls];
     self.autoPasteSwitch.state = tf_setting_auto_paste() ? NSControlStateValueOn : NSControlStateValueOff;
+    [self refreshLaunchAtLogin];
+    [self refreshDuplicateWarning];
     self.suspendWindowResize = prev;
     [self updateWindowHeightAnimated:NO];
 }
@@ -2430,6 +2467,48 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     BOOL show = (shown.length > 0);
     self.toggleShortcutFeedbackLabel.hidden = !show;
     self.toggleShortcutFeedbackRow.hidden = !show;
+    [self updateWindowHeightAnimated:NO];
+}
+
+- (void)setLaunchAtLoginFeedback:(NSString *)text color:(NSColor *)color {
+    NSString *shown = text ?: @"";
+    self.launchAtLoginFeedbackLabel.stringValue = shown;
+    self.launchAtLoginFeedbackLabel.textColor = color ?: [NSColor secondaryLabelColor];
+    BOOL show = (shown.length > 0);
+    self.launchAtLoginFeedbackLabel.hidden = !show;
+    self.launchAtLoginFeedbackRow.hidden = !show;
+    [self updateWindowHeightAnimated:NO];
+}
+
+- (void)refreshLaunchAtLogin {
+    SMAppService *service = [SMAppService mainAppService];
+    SMAppServiceStatus status = service.status;
+    BOOL enabled = (status == SMAppServiceStatusEnabled);
+    self.launchAtLoginSwitch.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    if (tf_setting_launch_at_login() != enabled) tf_set_pref_launch_at_login(enabled);
+    if (status == SMAppServiceStatusRequiresApproval) {
+        [self setLaunchAtLoginFeedback:@"Approve TinyFlow in System Settings → General → Login Items."
+                                 color:[NSColor systemOrangeColor]];
+    } else if (status == SMAppServiceStatusNotFound) {
+        [self setLaunchAtLoginFeedback:@"Launch at Login is unavailable for this copy of TinyFlow."
+                                 color:[NSColor systemOrangeColor]];
+    } else {
+        [self setLaunchAtLoginFeedback:@"" color:[NSColor secondaryLabelColor]];
+    }
+}
+
+- (void)refreshDuplicateWarning {
+    NSInteger duplicates = tf_duplicate_instance_count();
+    if (duplicates > 0) {
+        self.duplicateWarningLabel.stringValue = (duplicates == 1)
+            ? @"Another TinyFlow is running. Quit duplicate copies to avoid double shortcuts and paste."
+            : [NSString stringWithFormat:@"%ld other TinyFlow copies are running. Quit duplicates to avoid double shortcuts and paste.",
+               (long)duplicates];
+        self.duplicateWarningLabel.hidden = NO;
+    } else {
+        self.duplicateWarningLabel.stringValue = @"";
+        self.duplicateWarningLabel.hidden = YES;
+    }
     [self updateWindowHeightAnimated:NO];
 }
 
@@ -2538,6 +2617,8 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 
 - (void)handleAppDidBecomeActive {
     [self resetPermissionPollBudget];
+    [self refreshLaunchAtLogin];
+    [self refreshDuplicateWarning];
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)n {
@@ -2871,6 +2952,39 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
     }
 }
 
+- (void)launchAtLoginToggled:(NSSwitch *)sender {
+    BOOL desired = (sender.state == NSControlStateValueOn);
+    SMAppService *service = [SMAppService mainAppService];
+    NSError *error = nil;
+    BOOL ok = desired
+        ? [service registerAndReturnError:&error]
+        : [service unregisterAndReturnError:&error];
+    SMAppServiceStatus status = service.status;
+    BOOL actuallyEnabled = (status == SMAppServiceStatusEnabled);
+    if (!ok || desired != actuallyEnabled) {
+        self.launchAtLoginSwitch.state = actuallyEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+        tf_set_pref_launch_at_login(actuallyEnabled);
+        NSString *message = nil;
+        if (error != nil) {
+            message = [NSString stringWithFormat:@"Could not %@ Launch at Login: %@",
+                       desired ? @"enable" : @"disable", error.localizedDescription];
+        } else if (desired && status == SMAppServiceStatusRequiresApproval) {
+            message = @"Approve TinyFlow in System Settings → General → Login Items.";
+        } else if (desired && status == SMAppServiceStatusNotFound) {
+            message = @"Launch at Login is unavailable for this copy of TinyFlow.";
+        } else {
+            message = [NSString stringWithFormat:@"Could not %@ Launch at Login. Try again.",
+                       desired ? @"enable" : @"disable"];
+        }
+        [self setLaunchAtLoginFeedback:message color:[NSColor systemOrangeColor]];
+        return;
+    }
+    tf_set_pref_launch_at_login(desired);
+    self.launchAtLoginSwitch.state = actuallyEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [self setLaunchAtLoginFeedback:(desired ? @"TinyFlow will launch at login." : @"TinyFlow will no longer launch at login.")
+                             color:[NSColor secondaryLabelColor]];
+}
+
 - (void)refreshClicked:(id)sender {
     (void)sender;
     tf_input_preferences_changed();
@@ -2998,9 +3112,9 @@ static const NSInteger kTFPermissionPollMaxTicks = 20;
 typedef NS_ENUM(NSInteger, TFSetupStep) {
     TFSetupModel,
     TFSetupMicrophone,
-    TFSetupFn,
-    TFSetupAutoPaste,
     TFSetupPractice,
+    TFSetupAutoPaste,
+    TFSetupFn,
     TFSetupFinish,
     TFSetupStepCount,
 };
@@ -3014,7 +3128,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 @property (nonatomic, strong) NSTextField *stepLabel, *stepHeading;
 @property (nonatomic, strong) NSProgressIndicator *progressIndicator;
 @property (nonatomic, strong) NSButton *backButton, *nextButton, *skipButton;
-@property (nonatomic, strong) NSTextField *micStatus, *fnStatus, *fnInstructions, *pasteStatus;
+@property (nonatomic, strong) NSTextField *micStatus, *fnStatus, *fnInstructions, *pasteIntro, *pasteStatus;
 @property (nonatomic, strong) NSButton *micButton, *fnButton, *pasteButton;
 @property (nonatomic, strong) NSView *micRepair, *fnRepair, *pasteRepair;
 @property (nonatomic, strong) NSButton *fnRepairToggle, *pasteRepairToggle;
@@ -3132,6 +3246,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 }
 
 - (NSView *)pastePage {
+    self.pasteIntro = tf_caption(@"Auto-paste inserts the transcript at your cursor. macOS uses Accessibility for paste permission and focus checks.");
     self.pasteStatus = tf_caption(@"");
     self.pasteButton = [self button:@"Allow Auto-Paste…" action:@selector(requestAccessibility:)];
     self.pasteRepairToggle = [self repairToggleWithAction:@selector(togglePasteRepair:) label:@"Accessibility troubleshooting"];
@@ -3140,7 +3255,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
                             includePath:NO];
     self.pasteRepair.hidden = YES;
     return [self pageWithViews:@[
-        tf_caption(@"Auto-paste inserts the transcript at your cursor. macOS uses Accessibility for paste permission and focus checks."),
+        self.pasteIntro,
         self.pasteStatus, self.pasteButton, self.pasteRepairToggle, self.pasteRepair,
     ]];
 }
@@ -3200,7 +3315,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     [self.progressIndicator.widthAnchor constraintEqualToAnchor:header.widthAnchor].active = YES;
     self.stepHost = [[NSView alloc] initWithFrame:NSZeroRect];
     [self.stepHost setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
-    self.pages = @[[self modelPage], [self microphonePage], [self fnPage], [self pastePage], [self practicePage], [self finishPage]];
+    self.pages = @[[self modelPage], [self microphonePage], [self practicePage], [self pastePage], [self fnPage], [self finishPage]];
 
     self.skipButton = [self button:@"Skip Setup" action:@selector(finishSetup:)];
     self.backButton = [self button:@"Back" action:@selector(previousStep:)];
@@ -3250,8 +3365,8 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
         ? @"Set up dictation key"
         : [NSString stringWithFormat:@"Set up %@", tf_dictation_key_name_string(setupKey)];
     NSArray<NSString *> *headings = @[@"Download the speech model", @"Connect your microphone",
-                                     keyHeading, @"Set up Auto-Paste",
-                                     @"Try dictation", @"Start using TinyFlow"];
+                                     @"Try dictation", @"Set up Auto-Paste",
+                                     keyHeading, @"Start using TinyFlow"];
     self.stepHeading.stringValue = headings[step];
     self.stepLabel.stringValue = [NSString stringWithFormat:@"Step %ld of %ld", (long)step + 1, (long)TFSetupStepCount];
     self.progressIndicator.doubleValue = (double)(step + 1);
@@ -3331,6 +3446,9 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
 
     BOOL pasteNeedsAttention = pasteOn && !(postReady && axTrusted);
     if (!pasteNeedsAttention) self.pasteRepairExpanded = NO;
+    self.pasteIntro.stringValue = self.practiceSucceeded
+        ? @"Your practice transcript came through. Enable Auto-Paste to insert transcripts at your cursor."
+        : @"Auto-paste inserts the transcript at your cursor. macOS uses Accessibility for paste permission and focus checks.";
     self.pasteStatus.stringValue = !pasteOn ? @"Auto-Paste is off in TinyFlow Settings."
         : postReady && axTrusted ? @"Ready. TinyFlow can paste and verify the focused field."
         : postReady ? @"Auto-Paste is ready. Allow Accessibility to enable focus checks."
@@ -3404,14 +3522,18 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
             self.skipButton.enabled = NO;
             self.backButton.enabled = NO;
             break;
-        case TFSetupMicrophone: self.nextButton.title = micReady ? @"Continue" : @"Continue without Mic"; break;
+        case TFSetupMicrophone: self.nextButton.title = micReady ? @"Continue to Practice" : @"Continue without Mic"; break;
+        case TFSetupPractice: self.nextButton.title = self.practiceSucceeded ? @"Set up Auto-Paste" : @"Skip Practice"; break;
+        case TFSetupAutoPaste:
+            self.nextButton.title = !pasteOn || (postReady && axTrusted)
+                ? @"Set up Shortcut"
+                : @"Continue without Auto-Paste";
+            break;
         case TFSetupFn:
             self.nextButton.title = !fnOn || fnReady
-                ? @"Continue"
+                ? @"Continue to Finish"
                 : [NSString stringWithFormat:@"Continue without %@", keyName];
             break;
-        case TFSetupAutoPaste: self.nextButton.title = !pasteOn || postReady ? @"Continue" : @"Continue without Auto-Paste"; break;
-        case TFSetupPractice: self.nextButton.title = self.practiceSucceeded ? @"Continue" : @"Skip Practice"; break;
         case TFSetupFinish: self.nextButton.title = @"Done"; break;
         case TFSetupStepCount: break;
     }
@@ -3449,7 +3571,7 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
         self.practiceStatus.stringValue = gLastDetail.length ? gLastDetail : tf_status_title(gLastStatus);
         self.practiceStatus.textColor = NSColor.systemOrangeColor;
     } else if (self.practiceSucceeded) {
-        self.practiceStatus.stringValue = @"Transcript received.";
+        self.practiceStatus.stringValue = @"Transcript received. Next, set up Auto-Paste to insert transcripts at your cursor.";
         self.practiceStatus.textColor = NSColor.systemGreenColor;
     } else {
         self.practiceStatus.stringValue = @"";
@@ -3461,7 +3583,8 @@ typedef NS_ENUM(NSInteger, TFSetupStep) {
     if (trimmed.length == 0) return;
     self.practiceView.string = trimmed;
     self.practiceSucceeded = YES;
-    self.nextButton.title = @"Continue";
+    self.nextButton.title = @"Set up Auto-Paste";
+    self.pasteIntro.stringValue = @"Your practice transcript came through. Enable Auto-Paste to insert transcripts at your cursor.";
     [self refreshLiveStatus];
 }
 
@@ -3565,6 +3688,10 @@ static void tf_set_pref_auto_paste(BOOL enabled) {
     tf_sync_windows();
 }
 
+static void tf_set_pref_launch_at_login(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kTFPrefLaunchAtLogin];
+}
+
 NSString *tf_setting_language(void) {
     return tf_model_canonical_language([[NSUserDefaults standardUserDefaults] stringForKey:kTFPrefLanguage]);
 }
@@ -3605,6 +3732,11 @@ TinyFlowToggleShortcut tf_setting_toggle_shortcut(void) {
 BOOL tf_setting_auto_paste(void) {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefAutoPaste];
     return (stored != nil) ? [stored boolValue] : YES;
+}
+
+BOOL tf_setting_launch_at_login(void) {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kTFPrefLaunchAtLogin];
+    return (stored != nil) ? [stored boolValue] : NO;
 }
 
 void tf_show_settings(void) {

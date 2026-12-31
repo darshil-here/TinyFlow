@@ -30,12 +30,14 @@ On first launch, **TinyFlow Setup** walks through six steps:
 
 1. **Download the speech model** (required before dictating; defaults to the `en-ru-uk` pack for English, Russian, and Ukrainian, ~31.9 MiB).
 2. **Connect your microphone** (required for dictation).
-3. **Set up Right Option** — hold to talk and double-tap to toggle (optional Input Monitoring permission).
+3. **Try dictation** in an isolated local practice field — this works with only the model and microphone, before any optional permission steps. After a successful practice transcript, TinyFlow offers **Auto-Paste** next.
 4. **Set up Auto-Paste** (optional Accessibility permission).
-5. **Try dictation** in an isolated local practice field.
+5. **Set up Right Option** — hold to talk and double-tap to toggle (optional Input Monitoring permission).
 6. **Start using TinyFlow**.
 
 The model step cannot be skipped or continued until the selected model is installed. If you update from a version that bundled `en.bin`, TinyFlow migrates that model automatically on launch so you do not need to download it again. You can skip any optional step and revisit the guide anytime from **TinyFlow Settings → Practice**. TinyFlow never triggers Input Monitoring or Accessibility prompts silently in the background.
+
+Reopening the already-running app from Finder or Spotlight opens **TinyFlow Settings**; a normal launch stays in the menu bar without a Dock icon. In **Settings**, **Launch at Login** is off by default and uses macOS Login Items to launch TinyFlow when you log in (if macOS requires approval, TinyFlow shows inline guidance). If more than one TinyFlow copy is running with the same bundle ID, Settings shows a warning to quit duplicates so shortcuts and paste do not fire twice.
 
 ## Use it
 
@@ -132,6 +134,7 @@ Source catalog: [`resources/TinyASR-languages.json`](resources/TinyASR-languages
   3. Click **+**, add the exact running `TinyFlow.app` (use **Reveal TinyFlow in Finder** in Settings/Setup, or `⌘⇧G` in the picker), and turn the toggle **on**.
   4. Quit and reopen TinyFlow.
 - **Configured toggle shortcut unavailable**: another app may already have registered that combo. Record a different combo in **Settings**, use the configured dictation key, or use the menu bar.
+- **Shortcuts or paste fire twice / duplicate copies**: quit extra TinyFlow copies (for example one in Applications and another in Downloads). **Settings** warns when another instance with the same bundle ID is running, and **Copy Diagnostics** lists duplicate instances.
 - **Microphone disconnected, lid closed, or no audio captured**: confirm Microphone access is allowed, check the microphone connection, reopen the Mac lid if it was closed, and choose another input in **Settings**. TinyFlow ends capture with a microphone error if no audio frames arrive for about 2 seconds or if stopping produces zero samples, so the next dictation attempt can start cleanly.
 - **No speech detected**: the microphone worked, but the local model did not hear speech. Check the selected input in **Settings** and try again; short replies such as “Yes.” are supported.
 - **Transcript was copied instead of pasted**: look for **Copied — press ⌘V** and press `⌘V` yourself. The reason appears in the overlay, menu status, and Settings (for example auto-paste is off, Accessibility is blocked, secure input is active, or focus changed). Choose **Copy Last Transcript** from the menu or **Copy Last** in Settings to copy it again. If another app changed the clipboard first, TinyFlow leaves the newer clipboard in place.
