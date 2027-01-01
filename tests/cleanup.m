@@ -166,6 +166,29 @@ static void test_repeats(void) {
     check_eq(@"Thank you thank you.", @"en", @"Thank you.", "Trailing sentence punctuation preserved when collapsing phrase.");
 }
 
+static void test_repeat_rescan_regressions(void) {
+    reset_env();
+    check_eq(@"a a a", @"en", @"A", "Chain of repeated words collapses across rescans.");
+    check_eq(@"go now go now go now", @"en", @"Go now", "Repeated phrase created after splice is rescanned.");
+    check_eq(@"café café naïve naïve", @"en", @"Café naïve", "Unicode repeated words collapse with normalized cores.");
+    check_eq(@"word… word…", @"en", @"Word…", "Unicode ellipsis does not block word repeat collapse.");
+    check_eq(@"“hi” “hi”", @"en", @"“Hi”", "Curly-quoted repeat collapses with punctuation preserved.");
+    check_eq(@"x x a b c d e a b c d e", @"en", @"X a b c d e", "Longest phrase wins before earlier single-word repeat.");
+
+    NSMutableArray<NSString *> *many = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 80; i++) {
+        NSString *word = [NSString stringWithFormat:@"w%lu", (unsigned long)i];
+        [many addObject:word];
+        [many addObject:word];
+    }
+    NSArray<NSString *> *collapsed = tf_cleanup_collapse_repeats(many);
+    check(collapsed.count == 96, "64-pass removal guard caps removals to one per pass.");
+    check([collapsed[63] isEqualToString:@"w63"], "First 64 duplicate pairs collapse.");
+    check([collapsed[64] isEqualToString:@"w64"] && [collapsed[65] isEqualToString:@"w64"],
+          "Duplicate pair beyond the 64-pass guard remains intact.");
+    check([collapsed.lastObject isEqualToString:@"w79"], "Tail token is preserved after guarded rescans.");
+}
+
 static void test_numbers(void) {
     reset_env();
     check_eq(@"There are 1000 people", @"en", @"There are 1,000 people", "4-digit number gets thousands separator.");
@@ -260,6 +283,7 @@ int main(void) {
         test_toggle_and_determinism();
         test_fillers();
         test_repeats();
+        test_repeat_rescan_regressions();
         test_numbers();
         test_emails_and_links();
         test_unicode_and_whitespace();
