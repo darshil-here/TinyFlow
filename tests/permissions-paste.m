@@ -1548,6 +1548,8 @@ static void test_history_delivery_and_termination_hooks(void) {
 
 int main(void) {
     @autoreleasepool {
+        // Initialize AppKit before constructing menus or images on macOS runners.
+        [NSApplication sharedApplication];
         test_permission_readiness_and_prompts();
         test_same_focus_authorized_paste_and_restore();
         test_paste_denied_and_focus_fallbacks();
