@@ -1264,12 +1264,12 @@ static void test_live_preview_generation_guard(void) {
           "Generation guard cleanup cancel must return to Ready.");
 }
 
-static void test_live_preview_finish_cleanup_and_final_pcm(void) {
+static void test_live_preview_discard_cleanup_and_final_pcm(void) {
     reset_state();
     gTestPcmTranscript = @"Final from full context";
     tf_fn_action_callback(TF_FN_ACTION_HOLD_START);
     check(wait_until(1.0, ^BOOL { return gState == TF_RECORDING && gTestStreamStartCalls == 1; }),
-          "Finish cleanup setup must reach recording.");
+          "Stop cleanup setup must reach recording.");
     TFAudioCapture *capture = gActiveCapture.capture;
     float samples[2] = { 0.1f, 0.2f };
     NSData *chunk = [NSData dataWithBytes:samples length:sizeof(samples)];
@@ -1286,11 +1286,12 @@ static void test_live_preview_finish_cleanup_and_final_pcm(void) {
     tf_fn_action_callback(TF_FN_ACTION_HOLD_END);
     check(wait_until(2.0, ^BOOL { return gState == TF_DONE && gTestPcmTranscribeCalls == 1; }),
           "Stop must transcribe final PCM and reach Done.");
-    check(gTestStreamFinishCalls == 1 && gTestStreamFreeCalls == 1,
-          "Stop must finish and free the live stream exactly once.");
-    check(gTestStreamFinishSeq > 0 && gTestStreamFinishSeq < gTestStreamFreeSeq &&
-          gTestStreamFreeSeq < gTestPcmSeq,
-          "Live stream must finish/free on gAsrQueue before final full-context transcription.");
+    check(gTestStreamFinishCalls == 0 && gTestStreamFinishSeq == 0,
+          "Stop must discard the live preview without finishing its discarded stream.");
+    check(gTestStreamFreeCalls == 1,
+          "Stop must free the live stream exactly once.");
+    check(gTestStreamFreeSeq > 0 && gTestStreamFreeSeq < gTestPcmSeq,
+          "Live stream must be freed on gAsrQueue before final full-context transcription.");
     check(gTestPcmSampleCount == gTestStopSampleCount,
           "Final transcription must use the full captured PCM buffer.");
     check([gTestPreviewLastCommitted isEqualToString:@""] &&
@@ -1464,7 +1465,7 @@ int main(void) {
         test_sound_feedback_cues_and_dedupe();
         test_live_preview_chunk_forwarding_and_throttle();
         test_live_preview_generation_guard();
-        test_live_preview_finish_cleanup_and_final_pcm();
+        test_live_preview_discard_cleanup_and_final_pcm();
         test_cleanup_delivery_hook();
         test_history_delivery_hooks();
         puts("Modifier bubble lifecycle, timing, Escape cancel, suppression, and fallback tests passed.");
