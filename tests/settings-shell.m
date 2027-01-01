@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #import <objc/runtime.h>
 
 #include "tinyflow-ui.h"
@@ -49,6 +50,7 @@ static BOOL gTestLaunchAtLoginUnregisterResult = YES;
 static NSUInteger gTestLaunchAtLoginRegisterCalls = 0;
 static NSUInteger gTestLaunchAtLoginUnregisterCalls = 0;
 static NSString *gTestLastOpenedURL = nil;
+static NSInteger gTestLanguageCount = 2;
 
 @interface TestDefaults : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *store;
@@ -201,10 +203,23 @@ static TestDefaults *gTestDefaults = nil;
 @end
 
 NSArray<NSDictionary<NSString *, id> *> *tf_model_languages(void) {
-    return @[
-        @{@"code": @"en", @"name": @"English", @"bytes": @10000000},
-        @{@"code": @"zh-Hant", @"name": @"Chinese (Traditional)", @"bytes": @42000000},
-    ];
+    if (gTestLanguageCount <= 2) {
+        return @[
+            @{@"code": @"en", @"name": @"English", @"bytes": @10000000},
+            @{@"code": @"zh-Hant", @"name": @"Chinese (Traditional)", @"bytes": @42000000},
+        ];
+    }
+    NSMutableArray<NSDictionary<NSString *, id> *> *languages =
+        [NSMutableArray arrayWithCapacity:(NSUInteger)gTestLanguageCount];
+    [languages addObject:@{@"code": @"en", @"name": @"English", @"bytes": @10000000}];
+    for (NSInteger i = 1; i < gTestLanguageCount; i++) {
+        [languages addObject:@{
+            @"code": [NSString stringWithFormat:@"xx-%03ld", (long)i],
+            @"name": [NSString stringWithFormat:@"Synthetic Language %03ld", (long)i],
+            @"bytes": @(10000000 + i * 100000),
+        }];
+    }
+    return [languages copy];
 }
 
 NSString *tf_model_canonical_language(NSString *code) {
@@ -342,6 +357,7 @@ static void reset_env(void) {
     gTestLaunchAtLoginRegisterCalls = 0;
     gTestLaunchAtLoginUnregisterCalls = 0;
     gTestLastOpenedURL = nil;
+    gTestLanguageCount = 2;
     [TestSMAppService mainAppService].status = SMAppServiceStatusNotRegistered;
     gLanguageCandidate = nil;
     gLanguageDownloading = NO;
@@ -1148,8 +1164,205 @@ static void test_layout_hugs_content_and_popover_sizes(void) {
           "History Retention popover must size itself to fit its wrapped rows and status.");
 }
 
+static NSUInteger count_constraints_in_tree(NSView *view) {
+    NSUInteger count = view.constraints.count;
+    for (NSView *sub in view.subviews) count += count_constraints_in_tree(sub);
+    return count;
+}
+
+static double test_monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static double measure_switch_ms(NSString *pageId, NSString *fromPageId, int iterations) {
+    NSView *content = gSettings.window.contentView;
+    double *samples = (double *)calloc((size_t)iterations, sizeof(double));
+    for (int i = 0; i < iterations; i++) {
+        @autoreleasepool {
+            [gSettings selectPageWithId:fromPageId];
+            [content layoutSubtreeIfNeeded];
+            double start = test_monotonic_ms();
+            [gSettings selectPageWithId:pageId];
+            [content layoutSubtreeIfNeeded];
+            samples[i] = test_monotonic_ms() - start;
+        }
+    }
+    double *sorted = (double *)calloc((size_t)iterations, sizeof(double));
+    for (int i = 0; i < iterations; i++) sorted[i] = samples[i];
+    for (int i = 0; i < iterations; i++) {
+        for (int j = i + 1; j < iterations; j++) {
+            if (sorted[j] < sorted[i]) {
+                double tmp = sorted[i];
+                sorted[i] = sorted[j];
+                sorted[j] = tmp;
+            }
+        }
+    }
+    double median = sorted[iterations / 2];
+    free(sorted);
+    free(samples);
+    return median;
+}
+
+static void test_layout_reuses_stable_roots_and_refreshes_state(void) {
+    reset_env();
+    gTestLanguageCount = 94;
+    tf_show_settings();
+    NSWindow *window = gSettings.window;
+    NSRect frame = window.frame;
+    frame.size = NSMakeSize(900.0, 640.0);
+    [window setFrame:frame display:NO];
+    NSView *content = window.contentView;
+    [content layoutSubtreeIfNeeded];
+
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    NSView *document = gSettings.contentDocumentView;
+    NSView *generalRoot = gSettings.currentContentRootView;
+    TFSettingsGeneralPage *general = (TFSettingsGeneralPage *)[gSettings pageWithId:@"general"];
+    NSView *generalPageView = general.view;
+    check(document != nil && generalRoot != nil && generalPageView != nil,
+          "General page must have a stable document and root view.");
+    check(general.languagePopup.numberOfItems == 94,
+          "Synthetic benchmark fixture must populate 94 language choices.");
+    NSUInteger generalConstraints = count_constraints_in_tree(generalRoot);
+
+    // Switching away keeps the cached page root attached and hidden.
+    [gSettings selectPageWithId:@"history"];
+    [content layoutSubtreeIfNeeded];
+    NSUInteger documentConstraints = document.constraints.count;
+    check(gSettings.contentDocumentView == document,
+          "Page switches must reuse the document view instead of rebuilding it.");
+    check(generalRoot.superview == document && generalRoot.hidden,
+          "Cached General root must stay attached and hidden while another page is shown.");
+    check(gSettings.currentContentRootView != generalRoot &&
+          !gSettings.currentContentRootView.hidden &&
+          view_tree_contains(gSettings.currentContentRootView, [gSettings pageWithId:@"history"].view),
+          "Current page root must be the only visible page root.");
+
+    // Repeated switches reuse the same root, constraints, and page view.
+    NSUInteger subviewCount = document.subviews.count;
+    for (int i = 0; i < 3; i++) {
+        [gSettings selectPageWithId:@"general"];
+        [content layoutSubtreeIfNeeded];
+        [gSettings selectPageWithId:@"history"];
+        [content layoutSubtreeIfNeeded];
+    }
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    check(gSettings.currentContentRootView == generalRoot && !generalRoot.hidden &&
+          view_tree_contains(generalRoot, generalPageView) && generalPageView.window == window,
+          "Switching back to General must reuse the same attached root and page view.");
+    check(document.subviews.count == subviewCount &&
+          count_constraints_in_tree(generalRoot) == generalConstraints &&
+          document.constraints.count == documentConstraints,
+          "Repeated page switches must not accumulate subviews or constraints.");
+
+    // State changes made while hidden must be reflected when returning.
+    CGFloat collapsedHeight = document.frame.size.height;
+    [gSettings selectPageWithId:@"history"];
+    [content layoutSubtreeIfNeeded];
+    [general setPermissionsExpanded:YES animated:NO];
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    CGFloat expandedHeight = document.frame.size.height;
+    NSSize expandedFit = [generalRoot fittingSize];
+    check(general.permissionsExpanded && !general.permissionsDetailView.hidden &&
+          expandedHeight > collapsedHeight + 20.0 &&
+          fabs(expandedHeight - (expandedFit.height + 48.0)) < 1.5,
+          "Expanding permissions while hidden must refresh the document height on return.");
+    [general setPermissionsExpanded:NO animated:NO];
+    [gSettings selectPageWithId:@"history"];
+    [content layoutSubtreeIfNeeded];
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    check(fabs(document.frame.size.height - collapsedHeight) < 1.5,
+          "Collapsing permissions must restore the original document height.");
+
+    // Width changes must relayout the stable root and document.
+    frame.size = NSMakeSize(760.0, 640.0);
+    [window setFrame:frame display:NO];
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    CGFloat resizedWidth = document.frame.size.width;
+    check(resizedWidth < 600.0 &&
+          fabs(generalRoot.frame.size.width - (resizedWidth - 56.0)) < 1.5 &&
+          fabs(generalPageView.frame.size.width - (resizedWidth - 56.0)) < 1.5,
+          "Window resize must update cached page root widths without stale constraints.");
+    check(document.frame.size.height >= [generalRoot fittingSize].height + 47.0,
+          "Resized document must still fit the reflowed General content.");
+
+    [document scrollPoint:NSMakePoint(0, 100)];
+    // Search results are transient roots; clearing search removes them cleanly.
+    NSUInteger rootsBeforeSearch = document.subviews.count;
+    NSUInteger constraintsBeforeSearch = document.constraints.count;
+    [gSettings updateSearchQuery:@"microphone"];
+    [content layoutSubtreeIfNeeded];
+    check(NSMinY(document.visibleRect) < 1.0, "Switching content must reset scroll position.");
+    NSView *searchRoot = gSettings.currentContentRootView;
+    check(searchRoot != nil && searchRoot != generalRoot && searchRoot.superview == document &&
+          generalRoot.hidden,
+          "Search results must be shown as a transient visible root.");
+    [gSettings updateSearchQuery:@""];
+    [content layoutSubtreeIfNeeded];
+    check(gSettings.currentContentRootView == generalRoot && !generalRoot.hidden &&
+          !view_tree_contains(document, searchRoot) &&
+          document.subviews.count == rootsBeforeSearch &&
+          document.constraints.count == constraintsBeforeSearch,
+          "Clearing search must remove transient roots and restore the cached page root.");
+
+
+}
+
+static void run_settings_layout_benchmark(void) {
+    reset_env();
+    gTestLanguageCount = 94;
+    tf_show_settings();
+    NSWindow *window = gSettings.window;
+    NSRect frame = window.frame;
+    frame.size = NSMakeSize(900.0, 640.0);
+    [window setFrame:frame display:NO];
+    NSView *content = window.contentView;
+    [content layoutSubtreeIfNeeded];
+    [gSettings selectPageWithId:@"general"];
+    [content layoutSubtreeIfNeeded];
+    NSArray<NSString *> *pages = @[@"general", @"audio", @"history", @"cleanup", @"application"];
+    for (NSString *pageId in pages) {
+        NSString *other = [pageId isEqualToString:@"history"] ? @"general" : @"history";
+        double first = measure_switch_ms(pageId, other, 1);
+        double median = measure_switch_ms(pageId, other, 9);
+        printf("BENCH\tsettings_layout\tselect_plus_layout_%s\tfirst_ms=%.2f\tmedian_ms=%.2f\n",
+               pageId.UTF8String, first, median);
+    }
+    printf("INFO\tsettings_layout_doc\t%.1fx%.1f\n",
+           gSettings.contentDocumentView.frame.size.width,
+           gSettings.contentDocumentView.frame.size.height);
+}
+
 int main(void) {
     @autoreleasepool {
+        if (getenv("TF_SETTINGS_LAYOUT_BENCH") != NULL) {
+            [NSApplication sharedApplication];
+            Method benchMakeKey = class_getInstanceMethod([NSWindow class], @selector(makeKeyAndOrderFront:));
+            if (benchMakeKey != NULL) method_setImplementation(benchMakeKey, (IMP)test_noop_make_key);
+            Method benchVisible = class_getInstanceMethod([NSWindow class], @selector(isVisible));
+            if (benchVisible != NULL) method_setImplementation(benchVisible, (IMP)test_settings_is_visible);
+            Method benchActivate = class_getInstanceMethod([NSApplication class], @selector(activate));
+            if (benchActivate != NULL) method_setImplementation(benchActivate, (IMP)test_noop_activate);
+            NSString *historyRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"tinyflow-settings-bench-%@", [NSUUID UUID].UUIDString]];
+            [[NSFileManager defaultManager] createDirectoryAtPath:historyRoot
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            tf_history_set_storage_directory([NSURL fileURLWithPath:historyRoot isDirectory:YES]);
+            run_settings_layout_benchmark();
+            tf_history_set_storage_directory(nil);
+            [[NSFileManager defaultManager] removeItemAtPath:historyRoot error:nil];
+            return EXIT_SUCCESS;
+        }
         [NSApplication sharedApplication];
         Method mMakeKey = class_getInstanceMethod([NSWindow class], @selector(makeKeyAndOrderFront:));
         if (mMakeKey != NULL) method_setImplementation(mMakeKey, (IMP)test_noop_make_key);
@@ -1168,6 +1381,7 @@ int main(void) {
         test_shell_pages_search_and_static_english();
         test_dock_icon_and_pages();
         test_layout_hugs_content_and_popover_sizes();
+        test_layout_reuses_stable_roots_and_refreshes_state();
         test_update_check_ui();
         test_history_page_ui();
         tf_history_set_storage_directory(nil);
